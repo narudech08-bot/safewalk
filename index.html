@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Safety Walkdown · LMPT2</title>
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0b2545">
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script>/* Supabase project: lmpt2-walkdown */
+window.WALKDOWN_CONFIG = {
+  url: "https://vgdxjingudwrftgucuyg.supabase.co",
+  key: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZnZHhqaW5ndWR3cmZ0Z3VjdXlnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY3Mjk2NjksImV4cCI6MjExMjMwNTY2OX0.EfDV-ZeTrZ4HnGfQfo0qeK4LTT7bETU3-ZNviPoA2Nw",
+  loginDomain: "lmpt2.app"
+};
+</script>
+<script>/* ===== Supabase backend shim: provides window.claude.use(db|user|assets|downloads) ===== */
+(function(){
+const CFG=window.WALKDOWN_CONFIG||{};
+const LS={get:k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+const URL_=CFG.url||LS.get('wd.sb.url'),KEY=CFG.key||LS.get('wd.sb.key'),DOMAIN=CFG.loginDomain||'lmpt2.app';
+let sb=null,session=null,ready,resolveReady;ready=new Promise(r=>resolveReady=r);
+const docs=new Map();const listeners=new Set();let loaded=false;
+const colOf=p=>p.split('/').slice(0,-1).join('/');
+const clone=o=>JSON.parse(JSON.stringify(o));
+function deepMerge(a,b){for(const k of Object.keys(b)){const v=b[k];if(v&&typeof v==='object'&&!Array.isArray(v)&&a[k]&&typeof a[k]==='object'&&!Array.isArray(a[k]))deepMerge(a[k],v);else a[k]=v}return a}
+const snapDoc=p=>{const d=docs.get(p);const f=d?Object.freeze(clone(d)):undefined;return {id:p.split('/').pop(),exists:!!d,data:()=>f,metadata:{fromCache:!loaded,hasPendingWrites:false}}};
+function notify(){listeners.forEach(l=>{try{l()}catch(e){console.warn(e)}})}
+function mkQuery(col,filters){const q={
+  where:(f,op,v)=>mkQuery(col,[...filters,[f,op,v]]),orderBy:()=>q,limit:()=>q,
+  _docs(){const out=[];docs.forEach((d,p)=>{if(colOf(p)!==col)return;if(filters.every(([f,op,v])=>op==='=='?d[f]===v:op==='!='?d[f]!==v:op==='in'?v.includes(d[f]):true))out.push(snapDoc(p))});return out.sort((a,b)=>a.id.localeCompare(b.id))},
+  get(){return ready.then(()=>{const d=this._docs();return {docs:d,size:d.length,empty:!d.length,docChanges:()=>[],metadata:{fromCache:false}}})},
+  onSnapshot(next,err){const l=()=>{if(!loaded)return;const d=q._docs();next({docs:d,size:d.length,empty:!d.length,docChanges:()=>[],metadata:{fromCache:false,hasPendingWrites:false}})};listeners.add(l);ready.then(l);return()=>listeners.delete(l)},
+  doc(id){return mkDoc(col+'/'+(id||newId()))},
+  add(data){const r=mkDoc(col+'/'+newId());return r.set(data).then(()=>r)}};return q}
+function newId(){const a='abcdefghijklmnopqrstuvwxyz0123456789';let s='';const r=crypto.getRandomValues(new Uint8Array(20));r.forEach(x=>s+=a[x%36]);return s}
+async function upsert(p,data){const {error}=await sb.from('docs').upsert({path:p,collection:colOf(p),data,updated_at:new Date().toISOString()});if(error)throw {code:error.code==='42501'?'invalid_argument':'unavailable',message:error.message}}
+function mkDoc(p){return {id:p.split('/').pop(),path:p,
+  get:()=>ready.then(()=>snapDoc(p)),
+  async set(data){const prev=docs.get(p);docs.set(p,clone(data));notify();try{await upsert(p,clone(data))}catch(e){prev?docs.set(p,prev):docs.delete(p);notify();throw e}},
+  async update(data){const prev=docs.get(p);if(!prev)throw {code:'invalid_argument',message:'not found'};const next=deepMerge(clone(prev),clone(data));docs.set(p,next);notify();try{await upsert(p,next)}catch(e){docs.set(p,prev);notify();throw e}},
+  async delete(){const prev=docs.get(p);docs.delete(p);notify();const {error}=await sb.from('docs').delete().eq('path',p);if(error){if(prev)docs.set(p,prev);notify();throw {code:'unavailable',message:error.message}}},
+  onSnapshot(next){const l=()=>{if(loaded)next(snapDoc(p))};listeners.add(l);ready.then(l);return()=>listeners.delete(l)},
+  collection:c=>mkQuery(p+'/'+c,[])}}
+async function loadAll(){let from=0;const all=[];for(;;){const {data,error}=await sb.from('docs').select('path,data').range(from,from+999);if(error)throw error;all.push(...data);if(data.length<1000)break;from+=1000}
+  docs.clear();all.forEach(r=>docs.set(r.path,r.data));loaded=true;notify();prefetchPhotos()}
+/* ---- photos (private bucket, signed URLs) ---- */
+window.__LB={};const pending=new Set();let pfTimer=null;
+function photoIds(){const ids=new Set();docs.forEach(d=>{(d.photos||[]).forEach(p=>p&&p.id&&ids.add(p.id));if(d.closePhoto)ids.add(d.closePhoto)});return [...ids]}
+async function prefetchPhotos(){const need=photoIds().filter(id=>!window.__LB[id]);if(!need.length||!sb)return;
+  for(let i=0;i<need.length;i+=100){const chunk=need.slice(i,i+100);const {data}=await sb.storage.from('photos').createSignedUrls(chunk.map(id=>id+'.jpg'),60*60*24*7);
+    (data||[]).forEach((r,j)=>{if(r.signedUrl)window.__LB[chunk[j]]=r.signedUrl})}notify()}
+const assets={async upload(blob){const id=newId();const {error}=await sb.storage.from('photos').upload(id+'.jpg',blob,{contentType:'image/jpeg',upsert:false});if(error)throw error;window.__LB[id]=URL.createObjectURL(blob);return {id,url:window.__LB[id],sizeBytes:blob.size,contentType:'image/jpeg'}},
+  async delete(id){await sb.storage.from('photos').remove([id+'.jpg'])},async list(){return {assets:[],usage:{}}}};
+/* ---- user ---- */
+const meta=()=>session?.user?.user_metadata||{};const uname=()=>(session?.user?.email||'').split('@')[0];
+const isAdmin=()=>meta().role==='admin';
+const avatar=(n,c)=>`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" rx="20" fill="${c}"/><text x="20" y="25" font-size="14" text-anchor="middle" fill="#fff" font-family="sans-serif">${(n||'?').slice(0,2).toUpperCase()}</text></svg>`)}`;
+const prof=id=>{const d=docs.get('users/'+id)||{};const n=d.name||'';return {id,name:n,avatarUrl:avatar(n,'#13315c'),color:'#13315c',email:null,isMe:id===session?.user?.id,guest:false}};
+const user={async me(){const n=uname().toUpperCase();return {id:session.user.id,name:n,avatarUrl:avatar(n,'#f28c28'),color:'#f28c28',email:session.user.email,isOwner:isAdmin(),canEdit:isAdmin()}},
+  async id(){return session.user.id},async isOwner(){return isAdmin()},async canEdit(){return isAdmin()},async can(){return true},async name(){return uname().toUpperCase()},
+  async profiles(ids){const o={};[].concat(ids).forEach(i=>o[i]=prof(i));return o},
+  async search(q){q=(q||'').toLowerCase();const out=[];docs.forEach((d,p)=>{if(colOf(p)==='users'&&(d.name||'').toLowerCase().includes(q))out.push(prof(p.split('/')[1]))});return out.slice(0,8)}};
+const downloads={async save({filename,data}){data=await data;const blob=data instanceof Blob?data:new Blob([data]);const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000);return {status:'saved'}}};
+const db={doc:p=>mkDoc(p),collection:c=>mkQuery(c,[])};
+window.claude={use:async n=>{await ready;return {db,user,assets,downloads}[n]||null}};
+window.__wdLogout=async()=>{await sb.auth.signOut();location.reload()};
+/* ---- login screen ---- */
+function gate(html){let g=document.getElementById('gate');if(!g){g=document.createElement('div');g.id='gate';document.body.appendChild(g)}g.innerHTML=html;return g}
+const CSS=`#gate{position:fixed;inset:0;z-index:200;background:linear-gradient(160deg,#13315c,#0b2545);display:grid;place-items:center;padding:20px;font-family:"IBM Plex Sans Thai",system-ui,sans-serif}
+#gate .card{background:#fff;border-radius:20px;padding:28px;width:100%;max-width:400px;box-shadow:0 20px 60px #0006}
+#gate h1{margin:0 0 4px;font-size:24px;color:#13315c}#gate p{margin:0 0 18px;color:#5d6b7a;font-size:14px}
+#gate label{display:block;font-size:13px;font-weight:600;color:#5d6b7a;margin:12px 0 5px}
+#gate input{width:100%;box-sizing:border-box;border:1px solid #c9d3de;border-radius:10px;padding:12px;font-size:17px;font-family:inherit}
+#gate button{width:100%;margin-top:18px;border:0;border-radius:12px;background:#f28c28;color:#1f1300;font-weight:700;font-size:18px;padding:14px;cursor:pointer;font-family:inherit}
+#gate .err{color:#d64545;font-size:14px;margin-top:10px;min-height:20px}#gate .logo{width:52px;height:52px;border-radius:14px;background:#f28c28;display:grid;place-items:center;font-weight:700;font-size:24px;color:#13315c;margin-bottom:12px}`;
+function showSetup(){gate(`<style>${CSS}</style><form class="card" id="gs"><div class="logo">W</div><h1>ตั้งค่าครั้งแรก</h1><p>ใส่ค่าจาก Supabase → Project Settings → API (ทำครั้งเดียวต่อเครื่อง หรือใส่ใน config.js เพื่อไม่ต้องตั้งทุกเครื่อง)</p>
+  <label>Project URL</label><input id="su" placeholder="https://xxxx.supabase.co" required><label>anon public key</label><input id="sk" placeholder="eyJhbGci..." required><button>บันทึก</button></form>`);
+  document.getElementById('gs').onsubmit=e=>{e.preventDefault();LS.set('wd.sb.url',document.getElementById('su').value.trim());LS.set('wd.sb.key',document.getElementById('sk').value.trim());location.reload()}}
+function showLogin(msg){gate(`<style>${CSS}</style><form class="card" id="gl"><div class="logo">W</div><h1>Safety Walkdown</h1><p>TPM & Manager Safety walkdown · LMPT2</p>
+  <label>ชื่อผู้ใช้</label><input id="lu" autocomplete="username" autocapitalize="none" placeholder="เช่น NS" required value="${LS.get('wd.lastuser')}">
+  <label>รหัสผ่าน</label><input id="lp" type="password" autocomplete="current-password" required><button id="lb">เข้าสู่ระบบ</button><div class="err">${msg||''}</div></form>`);
+  document.getElementById('gl').onsubmit=async e=>{e.preventDefault();const b=document.getElementById('lb');b.disabled=true;b.textContent='กำลังเข้าสู่ระบบ…';
+    let u=document.getElementById('lu').value.trim().toLowerCase();const email=u.includes('@')?u:u+'@'+DOMAIN;
+    const {data,error}=await sb.auth.signInWithPassword({email,password:document.getElementById('lp').value});
+    if(error){showLogin('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');return}LS.set('wd.lastuser',u);session=data.session;start()}}
+async function start(){gate(`<style>${CSS}</style><div class="card" style="text-align:center"><div class="logo" style="margin:0 auto 12px">W</div><h1>กำลังโหลดข้อมูล…</h1></div>`);
+  try{await loadAll()}catch(e){showLogin('โหลดข้อมูลไม่สำเร็จ: '+(e.message||e));return}
+  const n=uname().toUpperCase();const up='users/'+session.user.id;if(!docs.get(up)||docs.get(up).name!==n)mkDoc(up).set({name:n,email:session.user.email}).catch(()=>{});
+  if(!LS.get('wd.op')&&n.length<=4)LS.set('wd.op',n);
+  sb.channel('docs').on('postgres_changes',{event:'*',schema:'public',table:'docs'},pl=>{if(pl.eventType==='DELETE'){docs.delete(pl.old.path)}else docs.set(pl.new.path,pl.new.data);notify();prefetchPhotos()}).subscribe();
+  setInterval(()=>{if(document.visibilityState==='visible')loadAll().catch(()=>{})},120000);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')loadAll().catch(()=>{})});
+  document.getElementById('gate')?.remove();resolveReady()}
+window.addEventListener('DOMContentLoaded',async()=>{
+  if(!URL_||!KEY)return showSetup();
+  if(!window.supabase)return gate(`<style>${CSS}</style><div class="card"><h1>ไม่มีอินเทอร์เน็ต</h1><p>เชื่อมต่ออินเทอร์เน็ตแล้วเปิดใหม่อีกครั้ง</p></div>`);
+  sb=window.supabase.createClient(URL_,KEY,{auth:{persistSession:true,autoRefreshToken:true}});
+  const {data}=await sb.auth.getSession();session=data.session;if(!session)return showLogin();
+  sb.auth.onAuthStateChange((ev,s)=>{if(s)session=s});start()});
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
+<style>
+:root{
+  --navy:#0b2545;--navy2:#13315c;--ink:#1b2430;--mute:#5d6b7a;--line:#dfe5ec;--bg:#f3f6f9;--card:#fff;
+  --acc:#f28c28;--done:#1f9d55;--miss:#d64545;--due:#e0a400;--prog:#2f80ed;--plan:#8da9c4;
+  --r:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans Thai",system-ui,sans-serif;font-size:16px;line-height:1.45}
+button,input,select,textarea{font:inherit;color:inherit}
+header{background:var(--navy);color:#fff;position:sticky;top:0;z-index:20}
+.hbar{display:flex;align-items:center;gap:14px;padding:10px 16px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:18px;letter-spacing:.2px;display:flex;align-items:center;gap:10px}
+.brand .logo{width:32px;height:32px;border-radius:8px;background:var(--acc);display:grid;place-items:center;font-weight:700;color:var(--navy)}
+.brand small{display:block;font-weight:400;font-size:12px;opacity:.75}
+nav{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+nav a{color:#cfe0f5;text-decoration:none;padding:10px 14px;border-radius:10px;font-weight:600;min-height:44px;display:flex;align-items:center;gap:6px}
+nav a.on{background:#ffffff1f;color:#fff}
+nav a .n{background:var(--miss);color:#fff;border-radius:99px;font-size:12px;padding:0 7px;line-height:20px}
+.yr{background:#ffffff14;border:1px solid #ffffff33;color:#fff;border-radius:10px;padding:8px 10px;min-height:44px}
+.yr option{color:#000}
+main{max-width:1280px;margin:0 auto;padding:16px}
+.banner{background:#fff7e6;border:1px solid #f5d28a;color:#6b4a00;padding:10px 14px;border-radius:10px;margin-bottom:12px;font-size:14px}
+.banner.err{background:#fdecec;border-color:#f1b5b5;color:#7a1d1d}
+.hidden{display:none!important}
+h2{font-size:20px;margin:22px 0 10px}
+h2:first-child{margin-top:4px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.kpi b{display:block;font-size:28px;line-height:1.1}
+.kpi span{color:var(--mute);font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.rcard{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--plan);border-radius:var(--r);padding:12px 14px;display:flex;flex-direction:column;gap:6px;cursor:pointer;text-align:left}
+.rcard:active{transform:scale(.99)}
+.rcard .t{font-weight:600;font-size:17px}
+.rcard .s{color:var(--mute);font-size:13px}
+.st-done{border-left-color:var(--done)}.st-missed{border-left-color:var(--miss)}.st-due{border-left-color:var(--due)}.st-progress{border-left-color:var(--prog)}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;border-radius:99px;padding:2px 9px;white-space:nowrap}
+.c-done{background:#e3f5ea;color:#13693a}.c-missed{background:#fbe3e3;color:#9b2525}.c-due{background:#fff2c7;color:#7a5a00}.c-progress{background:#e2edfd;color:#1b55a8}.c-planned{background:#eef2f6;color:#4a5b6c}
+.c-sub{background:#fff0e0;color:#a04f00}.c-tpm{background:#fde3e3;color:#a11d1d}.c-open{background:#fbe3e3;color:#9b2525}.c-closed{background:#e3f5ea;color:#13693a}
+.c-high{background:#d64545;color:#fff}.c-med{background:#f2b705;color:#3b2c00}.c-low{background:#dfe8f1;color:#33475b}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:var(--r);padding:18px;color:var(--mute);text-align:center}
+/* calendar */
+.calwrap{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:auto;-webkit-overflow-scrolling:touch}
+table.cal{border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%}
+.cal th,.cal td{border-bottom:1px solid var(--line);padding:0;text-align:center}
+.cal thead th{background:#f7f9fb;font-weight:600;color:var(--mute);position:sticky;top:0}
+.cal th.m{border-left:1px solid var(--line);padding:6px 0}
+.cal th.w{font-weight:500;font-size:11px;padding:3px 0;width:28px;min-width:28px}
+.cal .area{position:sticky;left:0;background:var(--card);text-align:left;padding:8px 10px;font-size:13px;font-weight:600;min-width:190px;max-width:220px;border-right:1px solid var(--line);z-index:2}
+.cal thead .area{z-index:3;background:#f7f9fb}
+.cal td.c{height:40px;width:28px;min-width:28px;position:relative}
+.cal td.ms{border-left:1px solid var(--line)}
+.cal td.now{background:#fff8ec}
+.cal th.now{background:#ffe8c7;color:#7a4300}
+.cell{position:absolute;inset:8px 2px;border-radius:5px;display:grid;place-items:center;font-size:12px;font-weight:700;color:#fff}
+.k-planned{border:2px solid var(--plan);background:#eef3f8}
+.k-due{background:var(--due);color:#3b2c00}
+.k-progress{background:var(--prog)}
+.k-done{background:#9fd9b6}
+.k-done.x{background:var(--done)}
+.k-missed{background:#f3b3b3}
+.cell.adhoc{inset:12px 7px;background:var(--navy2);border-radius:50%}
+td.c.click{cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--mute);margin:8px 2px}
+.legend i{display:inline-block;width:16px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:5px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+/* buttons/forms */
+.btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 16px;min-height:48px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#1f1300}
+.btn.dark{background:var(--navy2);border-color:var(--navy2);color:#fff}
+.btn.ok{background:var(--done);border-color:var(--done);color:#fff}
+.btn.danger{color:var(--miss);border-color:#f1b5b5}
+.btn.sm{min-height:38px;padding:6px 12px;font-size:14px}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.big{width:100%;font-size:18px;min-height:60px}
+label.f{display:block;font-size:13px;font-weight:600;color:var(--mute);margin:12px 0 5px}
+.in,select.in,textarea.in{width:100%;border:1px solid #c9d3de;border-radius:10px;padding:10px 12px;min-height:48px;background:#fff}
+textarea.in{min-height:90px;resize:vertical}
+.in:focus{outline:2px solid var(--prog);outline-offset:0;border-color:transparent}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:640px){.row{grid-template-columns:1fr}}
+.seg{display:flex;border:1px solid #c9d3de;border-radius:10px;overflow:hidden;background:#fff}
+.seg button{flex:1;border:0;background:transparent;padding:10px 8px;min-height:52px;font-weight:600;cursor:pointer;border-right:1px solid #c9d3de}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--navy2);color:#fff}
+.seg.t button.on[data-v=SUB]{background:#e07a12}
+.seg.t button.on[data-v=TPM]{background:#c62828}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.whead{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;justify-content:space-between}
+.whead h3{margin:0;font-size:22px}
+.peop{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pchip{display:inline-flex;align-items:center;gap:6px;background:#eef2f6;border-radius:99px;padding:3px 6px 3px 3px;font-size:14px}
+.pchip img{width:24px;height:24px;border-radius:50%}
+.pchip button{border:0;background:transparent;cursor:pointer;font-size:16px;line-height:1;padding:0 4px;color:var(--mute)}
+.dd{position:relative}
+.ddl{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0002;z-index:30;max-height:260px;overflow:auto}
+.ddl button{display:flex;gap:8px;align-items:center;width:100%;border:0;background:#fff;padding:10px 12px;cursor:pointer;text-align:left}
+.ddl button:hover{background:#f3f6f9}
+.ddl img{width:26px;height:26px;border-radius:50%}
+/* findings */
+.flist{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;display:flex;flex-direction:column;text-align:left;padding:0}
+.fcard .ph{aspect-ratio:4/3;background:#e7edf3;position:relative;overflow:hidden}
+.fcard .ph img{width:100%;height:100%;object-fit:cover;display:block}
+.fcard .bd{padding:10px 12px;display:flex;flex-direction:column;gap:5px}
+.fcard .loc{font-weight:600}
+.fcard .dt{color:var(--mute);font-size:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fcard .meta{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.nophoto{display:grid;place-items:center;height:100%;color:#8a99a8;font-size:13px}
+.pinwrap{position:relative;display:inline-block;max-width:100%;line-height:0}
+.pinwrap img{max-width:100%;max-height:60vh;border-radius:8px}
+.pin{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;border:4px solid #ff2d2d;border-radius:50%;box-shadow:0 0 0 3px #fff9,0 0 10px #000a;pointer-events:none}
+.fcard .pin{width:22px;height:22px;margin:-11px 0 0 -11px;border-width:3px}
+.photos{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+.pbox{position:relative;border:1px solid var(--line);border-radius:10px;padding:6px;background:#f7f9fb}
+.pbox .pinwrap img{max-height:260px;cursor:crosshair}
+.pbox .x{position:absolute;top:10px;right:10px;background:#000a;color:#fff;border:0;border-radius:99px;width:32px;height:32px;cursor:pointer;line-height:1;font-size:18px}
+.pbox .hint{font-size:12px;color:var(--mute);line-height:1.3;padding:5px 2px 0;max-width:260px}
+.addph{display:flex;gap:8px;flex-wrap:wrap}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:12px}
+/* modal */
+.mask{position:fixed;inset:0;background:#0b254599;z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px}
+.modal{background:#fff;border-radius:16px;width:100%;max-width:760px;padding:18px 18px 22px;box-shadow:0 20px 60px #0005}
+.modal h3{margin:0 0 4px;font-size:20px}
+.mfoot{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:15px;margin-top:10px}
+.kv dt{color:var(--mute)}
+.kv dd{margin:0;white-space:pre-wrap}
+@media(max-width:560px){.kv{grid-template-columns:1fr}.kv dt{margin-top:6px}}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:12px 18px;border-radius:10px;z-index:80;box-shadow:0 8px 24px #0004;max-width:90vw}
+.spin{display:inline-block;width:18px;height:18px;border:3px solid #0003;border-top-color:currentColor;border-radius:50%;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.sec-h{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.muted{color:var(--mute);font-size:14px}
+.c-inprog{background:#e2edfd;color:#1b55a8}.c-verify{background:#fff2c7;color:#7a5a00}.c-over{background:#d64545;color:#fff}.c-pend{background:#ede4fb;color:#5b2ea6}
+.ck{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ck:last-child{border-bottom:0}
+.ck .q{flex:1;font-size:15px}
+.ck .q small{display:block;color:var(--miss);font-size:12px}
+.ckb{display:flex;gap:4px}
+.ckb button{min-width:54px;min-height:44px;border:1px solid #c9d3de;background:#fff;border-radius:9px;font-weight:700;cursor:pointer;font-size:14px}
+.ckb button.on.ok{background:var(--done);border-color:var(--done);color:#fff}
+.ckb button.on.ng{background:var(--miss);border-color:var(--miss);color:#fff}
+.ckb button.on.na{background:#8a99a8;border-color:#8a99a8;color:#fff}
+.prog{height:8px;background:#e7edf3;border-radius:99px;overflow:hidden;margin-top:6px}
+.prog i{display:block;height:100%;background:var(--done)}
+.fcard.pend{border:2px dashed #9b7fd4;cursor:default}
+.steps{display:flex;gap:4px;margin:10px 0 4px;flex-wrap:wrap}
+.steps span{flex:1;min-width:90px;text-align:center;font-size:12px;font-weight:600;padding:6px 4px;border-radius:8px;background:#eef2f6;color:#7a8896}
+.steps span.on{background:var(--navy2);color:#fff}
+.steps span.past{background:#cfe0f0;color:#13315c}
+.log{font-size:13px;color:var(--mute);margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.log div{padding:2px 0}
+.codes{display:flex;flex-wrap:wrap;gap:8px}
+.cchip{min-width:64px;min-height:52px;border:2px solid #c9d3de;background:#fff;border-radius:12px;font-weight:700;font-size:18px;cursor:pointer;letter-spacing:.5px}
+.cchip.on{background:var(--navy2);border-color:var(--navy2);color:#fff}
+.cchip:disabled{cursor:default}
+.mtabs{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:6px}
+@media(max-width:820px){.mtabs{grid-template-columns:repeat(6,1fr)}}
+.mtabs button{border:0;background:transparent;border-radius:9px;min-height:50px;font-weight:600;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:var(--ink)}
+.mtabs button small{font-size:11px;font-weight:700;color:var(--mute)}
+.mtabs button.cur{box-shadow:inset 0 0 0 2px var(--acc)}
+.mtabs button.on{background:var(--navy2);color:#fff}.mtabs button.on small{color:#cfe0f5}
+.mcal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:6px}
+.mcal .dh{text-align:center;font-size:13px;font-weight:600;color:var(--mute);padding:4px 0}
+.mcal .dc{min-height:86px;border:1px solid var(--line);border-radius:8px;padding:4px;display:flex;flex-direction:column;gap:3px}
+.mcal .dc.off{border:0}
+.mcal .dc.win{background:#fff6e0;border-color:#f0d9a0}
+.mcal .dc.today{box-shadow:inset 0 0 0 2px var(--acc)}
+.mcal .dn{font-size:13px;font-weight:600;color:var(--mute)}
+.mcal .ev{border:0;border-radius:6px;padding:5px 4px;font-size:12px;font-weight:700;color:#fff;cursor:pointer;text-align:center;min-height:30px}
+.ev.k-done{background:var(--done)}.ev.k-due{background:var(--due);color:#3b2c00}.ev.k-progress{background:var(--prog)}.ev.k-missed{background:var(--miss)}.ev.k-planned{background:#8da9c4}
+.mlist{display:flex;flex-direction:column;gap:8px}
+.mrow{display:flex;gap:14px;align-items:center;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--plan);border-radius:var(--r);padding:10px 14px;flex-wrap:wrap}
+.mrow.st-done{border-left-color:var(--done)}.mrow.st-missed{border-left-color:var(--miss)}.mrow.st-due{border-left-color:var(--due)}.mrow.st-progress{border-left-color:var(--prog)}
+.mrow .md{width:74px;text-align:center;flex:none}.mrow .md b{display:block;font-size:30px;line-height:1}.mrow .md span{font-size:13px;color:var(--mute)}.mrow .md .nd{font-size:12px;color:var(--miss);font-weight:600}
+.mrow .mi{flex:1;min-width:200px}.mrow .mi .t{font-weight:600;font-size:17px}
+.mrow .ma{display:flex;gap:6px;flex-wrap:wrap}
+html,body{font-size:17px}
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+.hbar{gap:10px}.brand small{display:none}
+.bnav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:6px 4px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -4px 16px #0b25450f}
+.bnav a{display:flex;flex-direction:column;align-items:center;gap:2px;text-decoration:none;color:var(--mute);font-size:13px;font-weight:600;padding:6px 0;border-radius:12px;position:relative;min-height:58px;justify-content:center}
+.bnav a i{font-style:normal;font-size:22px;line-height:1}
+.bnav a.on{color:var(--navy2);background:#e8eff7}
+.bnav .n{position:absolute;top:2px;left:calc(50% + 8px);background:var(--miss);color:#fff;border-radius:99px;font-size:11px;padding:0 6px;line-height:18px}
+.fab{border:0;background:var(--acc);color:#1f1300;border-radius:16px;margin:-22px 8px 0;font-weight:700;font-size:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;cursor:pointer;box-shadow:0 6px 16px #f28c2866;min-height:70px}
+.fab i{font-style:normal;font-size:30px;line-height:1}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 4px}
+@media(max-width:560px){.modes{grid-template-columns:1fr}}
+.mode{border:1px solid var(--line);background:#fff;border-radius:16px;padding:16px;text-align:left;cursor:pointer;display:flex;gap:14px;align-items:center;min-height:96px}
+.mode .ic{width:54px;height:54px;border-radius:14px;display:grid;place-items:center;font-size:28px;flex:none}
+.mode b{display:block;font-size:19px;color:var(--ink)}.mode span{color:var(--mute);font-size:14px}
+.mode.d{border:2px solid var(--acc);background:#fff8f0}
+.c-daily{background:#fff0e0;color:#a04f00}.c-monthly{background:#e2edfd;color:#1b55a8}
+.dly{font-size:11px;font-weight:700;color:#a04f00;background:#fff0e0;border-radius:6px;padding:3px 4px;text-align:center;border:0;cursor:pointer}
+.hero{margin:6px 0 16px}.hero .hi{font-size:30px;font-weight:700;line-height:1.25}
+.big2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:640px){.big2{grid-template-columns:1fr}}
+.bigc{border:0;border-radius:22px;padding:22px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:4px;min-height:300px;color:#fff;position:relative;overflow:hidden}
+.bigc:active{transform:scale(.99)}
+.bigc.mo{background:linear-gradient(160deg,#13315c,#0b2545)}
+.bigc.dy{background:linear-gradient(160deg,#f6a04d,#e07a12);color:#2a1600}
+.bigc .bi{font-size:40px;width:68px;height:68px;border-radius:18px;display:grid;place-items:center;background:#ffffff26;margin-bottom:8px}
+.bigc .bt{font-size:26px;font-weight:700}.bigc .bs{font-size:15px;opacity:.85}
+.bigc .bk{display:flex;gap:12px;margin-top:auto;padding-top:16px;flex-wrap:wrap}
+.bigc .bk>div{flex:1;min-width:120px;background:#ffffff1f;border-radius:14px;padding:10px 12px;display:flex;flex-direction:column}
+.bigc.dy .bk>div{background:#ffffff40}
+.bigc .bk small{font-size:12px;opacity:.85;font-weight:600}.bigc .bk b{font-size:22px;line-height:1.3}.bigc .bk span{font-size:13px;opacity:.85}
+.pbar{display:block;height:6px;border-radius:3px;background:#ffffff33;margin-top:6px;overflow:hidden}.pbar i{display:block;height:100%;background:#7ee2a8}
+.bigc .go{margin-top:14px;font-weight:700;font-size:17px;background:#ffffff26;border-radius:12px;padding:12px;text-align:center}
+.bigc.dy .go{background:#2a1600;color:#fff}
+.follow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px}
+.follow .fl{font-weight:600;color:var(--mute);margin-right:4px}
+.pill{border:0;border-radius:99px;padding:9px 14px;font-size:15px;cursor:pointer;font-weight:600}
+.pill b{font-size:17px}.pill.red{background:#fbe3e3;color:#9b2525}.pill.amb{background:#fff2c7;color:#7a5a00}.pill.gry{background:#eef2f6;color:#33475b}
+.aph{display:flex;flex-wrap:wrap;gap:8px}
+.aph .at{position:relative;width:110px;height:82px;border-radius:10px;overflow:hidden;background:#e7edf3;border:1px solid var(--line)}
+.aph .at img{width:100%;height:100%;object-fit:cover}
+.aph .at button{position:absolute;top:4px;right:4px;background:#000a;color:#fff;border:0;border-radius:99px;width:26px;height:26px;cursor:pointer}
+.aph .at.add{display:grid;place-items:center;text-align:center;cursor:pointer;border:2px dashed #9fb3c8;background:#f5f8fb;color:var(--navy2);font-weight:700;font-size:13px}
+.rpg{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.rpc{position:relative;border:3px solid transparent;border-radius:12px;padding:0;background:#f3f6f9;cursor:pointer;overflow:hidden;text-align:left}
+.rpc.on{border-color:var(--acc)}
+.rpc .pinwrap{display:block}.rpc img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block;max-height:none;border-radius:0}
+.rpc i{position:absolute;top:6px;left:6px;background:var(--acc);color:#1f1300;font-style:normal;font-weight:700;border-radius:99px;width:26px;height:26px;display:grid;place-items:center}
+.rpc small{display:block;padding:4px 6px;font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hello{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:4px 0 6px}
+.hello .hi{font-size:28px;font-weight:700}
+.tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.tcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.tcard.me{border:2px solid var(--navy2)}
+.tcard .tt{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}.tcard .tt b{font-size:19px}
+.lnk{border:0;background:none;color:var(--prog);font-weight:600;cursor:pointer;padding:6px;font-size:15px}
+.warnbar{width:100%;margin-top:12px;border:1px solid #f1b5b5;background:#fdecec;color:#7a1d1d;border-radius:12px;padding:14px;font-weight:600;text-align:left;cursor:pointer;font-size:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:4px;min-height:92px}
+.tile span{color:var(--mute);font-size:14px;font-weight:600}.tile b{font-size:32px;line-height:1}
+.nrow{display:flex;gap:14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;cursor:pointer;width:100%;font-size:16px}
+.nd2{width:56px;text-align:center;color:var(--mute);font-size:13px}.nd2 b{display:block;font-size:24px;color:var(--ink);line-height:1.1}
+.wzbar{display:flex;gap:6px;margin:10px 0 4px}.wzbar button{flex:1;border:0;background:transparent;cursor:pointer;padding:0;text-align:left;font-size:12px;font-weight:600;color:var(--mute)}
+.wzbar button i{display:block;height:6px;border-radius:3px;background:var(--line);margin-bottom:4px}
+.wzbar button.on{color:var(--navy2)}.wzbar button.on i,.wzbar button.past i{background:var(--navy2)}
+.wzh{font-size:22px;font-weight:700;margin:14px 0 10px}
+.fk{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.fk{grid-template-columns:1fr}}
+.fk button{border:2px solid var(--line);background:#fff;border-radius:16px;padding:16px;text-align:left;cursor:pointer;display:flex;gap:12px;align-items:center;min-height:86px}
+.fk button .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font-size:22px;flex:none}
+.fk button b{display:block;font-size:18px}.fk button span{color:var(--mute);font-size:14px}
+.fk button.on{border-color:var(--navy2);background:#eef3f9}
+.camb{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:2px dashed #9fb3c8;border-radius:16px;min-height:150px;cursor:pointer;color:var(--navy2);font-weight:700;font-size:18px;background:#f5f8fb}
+.camb i{font-style:normal;font-size:40px}
+details.more{margin-top:16px;border:1px solid var(--line);border-radius:12px;padding:4px 14px 12px}
+details.more summary{cursor:pointer;font-weight:600;padding:10px 0;color:var(--navy2)}
+.yr.warn{background:var(--acc);color:#1f1300;border-color:var(--acc)}
+</style>
+</head>
+<body>
+<header>
+  <div class="hbar">
+    <div class="brand"><div class="logo">W</div><div>Safety Walkdown<small>TPM &amp; Manager Safety walkdown · LMPT2</small></div></div>
+    <select id="year" class="yr" aria-label="ปี"></select>
+    <button class="yr" onclick="window.__wdLogout&&window.__wdLogout()" style="cursor:pointer" title="ออกจากระบบ">⎋ ออก</button>
+    <button class="yr" id="opBtn" data-act="pickop" style="cursor:pointer;font-weight:600">👤 เลือกผู้ใช้งาน</button>
+
+  </div>
+</header>
+<main>
+  <div id="bn"></div>
+  <section id="v-today"></section>
+  <section id="v-month" class="hidden"></section>
+  <section id="v-plan" class="hidden"></section>
+  <section id="v-walk" class="hidden"><div id="walk-head"></div><div id="walk-body"></div></section>
+  <section id="v-findings" class="hidden"></section>
+</main>
+<nav class="bnav">
+  <a href="#today" data-v="today"><i>🏠</i>วันนี้</a>
+  <a href="#month" data-v="month"><i>📅</i>Monthly</a>
+  <button class="fab" data-act="daily"><i>＋</i>Daily</button>
+  <a href="#findings" data-v="findings"><i>🏷️</i>Tag / ข้อพบ<span class="n hidden" id="nOpen"></span></a>
+  <a href="#plan" data-v="plan"><i>📊</i>สรุป</a>
+</nav>
+<div id="modal"></div>
+<div id="toast" class="hidden"></div>
+
+<script>
+(() => {
+const MTH=['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+const MEN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const SUBT={SUB:['Unsafe Condition','Unsafe Act'],TPM:['White Tag','Red Tag']};
+const TYPE_TXT={SUB:'Sub-standard',TPM:'TPM Tag'};
+const SEV={High:'สูง',Medium:'กลาง',Low:'ต่ำ'};
+const ST_TXT={done:'ตรวจแล้ว',missed:'ค้างตรวจ',due:'ถึงกำหนด',progress:'กำลังตรวจ',planned:'ตามแผน'};
+const FST={Open:'Open',InProgress:'กำลังแก้ไข',Verify:'รอตรวจยืนยัน',Closed:'ปิดแล้ว'};
+const FST_C={Open:'open',InProgress:'inprog',Verify:'verify',Closed:'closed'};
+const FLOW=['Open','InProgress','Verify','Closed'];
+const isOver=f=>f.status!=='Closed'&&f.due&&f.due<today();
+const fstChip=f=>`<span class="chip c-${FST_C[f.status]||'open'}">${FST[f.status]||esc(f.status)}</span>${isOver(f)?'<span class="chip c-over">เกินกำหนด</span>':''}`;
+
+let db=null,user=null,assets=null,downloads=null;
+const now=new Date();
+const S={year:now.getFullYear(),plan:null,planState:'loading',walks:{},walksReady:false,findings:[],findReady:false,
+  me:null,canWrite:true,canEdit:false,sel:null,editPlan:false,prof:{},
+  flt:{area:'',type:'',status:'active',q:'',mine:false},sched:{},month:0,checklists:null,outbox:[],syncing:false};
+let unsub=[];
+
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const blobUrl=id=>(window.__LB&&window.__LB[id])||'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+function toast(t,ms=2600){const e=$('#toast');e.textContent=t;e.classList.remove('hidden');clearTimeout(toast._t);toast._t=setTimeout(()=>e.classList.add('hidden'),ms)}
+const idx=(m,w)=>(m-1)*4+(w-1);
+function slotOf(d){d=new Date(d);return {y:d.getFullYear(),m:d.getMonth()+1,w:Math.min(4,Math.ceil(d.getDate()/7))}}
+function curIdx(){const n=slotOf(new Date());if(S.year<n.y)return 999;if(S.year>n.y)return -1;return idx(n.m,n.w)}
+function dim(y,m){return new Date(y,m,0).getDate()}
+function weekRange(m,weeks){const a=(weeks[0]-1)*7+1,l=weeks[weeks.length-1],b=l<4?l*7:dim(S.year,m);return `${a}–${b} ${MTH[m-1]} ${S.year+543-2500}`}
+function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function fmtD(iso){if(!iso)return '-';const d=new Date(iso);if(isNaN(d))return esc(iso);return `${d.getDate()} ${MTH[d.getMonth()]} ${(d.getFullYear()+543)%100}`}
+const areas=()=>S.plan?.areas||[];
+const areaById=id=>areas().find(a=>a.id===id);
+const areaName=id=>id?(areaById(id)?.name||id):'ไม่ระบุพื้นที่';
+const isDaily=f=>f.source==='daily';
+const fDate=f=>f.fdate||(f.createdAt||'').slice(0,10);
+
+
+function rounds(a){const by={};(a.plan||[]).forEach(k=>{const[m,w]=k.split('-').map(Number);(by[m]=by[m]||[]).push(w)});
+  return Object.keys(by).map(Number).sort((x,y)=>x-y).map(m=>({m,weeks:by[m].sort((x,y)=>x-y),id:`${a.id}_${S.year}_${m}`,area:a}))}
+function rStatus(r){const w=S.walks[r.id];
+  if(w&&w.status==='done')return 'done';
+  if((r.area.done||[]).some(k=>+k.split('-')[0]===r.m))return 'done';
+  const c=curIdx(),f=idx(r.m,r.weeks[0]),l=idx(r.m,r.weeks[r.weeks.length-1]);
+  if(w)return 'progress'; if(c>l)return 'missed'; if(c>=f)return 'due'; return 'planned'}
+function allRounds(){return areas().flatMap(rounds)}
+
+/* ---------------- banners ---------------- */
+function banners(){const b=[];
+  if(!db&&S.planState!=='loading')b.push('<div class="banner err">ยังเชื่อมต่อฐานข้อมูลไม่ได้ — เปิดลิงก์นี้ผ่าน claude.ai และลงชื่อเข้าใช้ เพื่อดูแผนและบันทึกผลตรวจ</div>');
+  if(db&&!S.canWrite)b.push('<div class="banner">คุณมีสิทธิ์ดูอย่างเดียว — ขอสิทธิ์ Contributor จากเจ้าของลิงก์เพื่อบันทึกผลตรวจ</div>');
+  if(db&&!assets&&S.canWrite)b.push('<div class="banner">การแนบรูปไม่พร้อมใช้งานในมุมมองนี้ — ยังบันทึกข้อพบได้ แต่จะไม่มีรูป</div>');
+  if(S.outbox.length)b.push(`<div class="banner" style="background:#f1ebfb;border-color:#cdb8ee;color:#3e1f7a;display:flex;gap:10px;align-items:center;flex-wrap:wrap">⏳ มี ${S.outbox.length} ข้อพบบันทึกไว้ในเครื่อง รอส่งขึ้นระบบ${S.syncing?' — กำลังส่ง…':''} <button class="btn sm" data-act="syncnow" ${S.syncing?'disabled':''}>ส่งตอนนี้</button></div>`);
+  if(S.stale)b.push('<div class="banner">ยังโหลดข้อมูลล่าสุดไม่ได้ (สัญญาณอาจไม่ดี) ข้อมูลที่แสดงอาจไม่เป็นปัจจุบัน</div>');
+  $('#bn').innerHTML=b.join('')}
+
+/* ---------------- people ---------------- */
+async function resolve(ids){ids=[...new Set(ids.filter(Boolean))];if(!user||!ids.length)return;
+  const miss=ids.filter(i=>!S.prof[i]);
+  const ps=await user.profiles(ids);let ch=false;
+  for(const i of ids){const p=ps[i];if(!p)continue;const o=S.prof[i];if(!o||o.name!==p.name){ch=true}S.prof[i]=p}
+  if(ch&&miss.length)renderAll(true)}
+const pname=id=>(S.prof[id]?.name)||(id&&S.me&&id===S.me.id?(S.me.name||'คุณ'):'ผู้ใช้');
+
+/* ---------------- PLAN VIEW ---------------- */
+function renderPlan(){
+  const el=$('#v-plan');
+  if(S.planState==='loading'){el.innerHTML='<div class="empty"><span class="spin"></span> กำลังโหลดแผน…</div>';return}
+  if(!S.plan){
+    el.innerHTML=`<div class="empty">ยังไม่มีแผน Walkdown ของปี ${S.year}${S.canEdit?`<div style="margin-top:12px"><button class="btn pri" data-act="newplan">สร้างแผนปี ${S.year} (ใช้รายชื่อพื้นที่จากปีก่อน)</button></div>`:''}</div>`;return}
+  const rs=allRounds(),c=curIdx(),st=rs.map(r=>[r,rStatus(r)]);
+  const dueToDate=st.filter(([r,s])=>s==='done'||idx(r.m,r.weeks[r.weeks.length-1])<c);
+  const done=st.filter(([,s])=>s==='done').length;
+  const pct=dueToDate.length?Math.round(done/dueToDate.length*100):0;
+  const open=S.findings.filter(f=>f.status!=='Closed');
+  const now_=st.filter(([,s])=>s==='due'||s==='progress');
+  const missed=st.filter(([,s])=>s==='missed');
+  const adhoc=Object.values(S.walks).filter(w=>!w.planned);
+  let h=`<div class="sec-h"><h2>สรุปภาพรวมปี ${S.year}</h2>${downloads?`<div class="toolbar" style="margin:0"><button class="btn dark" data-act="mreport" data-id="${new Date().getMonth()+1}">📄 Slide รายงานประจำเดือน</button><button class="btn" data-act="exportlog">⬇ Log Sub / Tag</button><button class="btn" data-act="export">⬇ Excel ข้อมูลทั้งหมด</button></div>`:''}</div><div class="kpis">
+   <div class="kpi"><b>${done}/${dueToDate.length}</b><span>รอบที่ตรวจแล้ว / ถึงกำหนดถึงปัจจุบัน</span></div>
+   <div class="kpi"><b style="color:${pct>=90?'var(--done)':pct>=70?'var(--due)':'var(--miss)'}">${pct}%</b><span>Plan compliance</span></div>
+   <div class="kpi"><b>${rs.length}</b><span>รอบตามแผนทั้งปี (${areas().length} พื้นที่)</span></div>
+   <div class="kpi"><b style="color:${open.length?'var(--miss)':'inherit'}">${open.length}</b><span>ข้อพบที่ยังไม่ปิด (Sub ${open.filter(f=>f.type==='SUB').length} · TPM ${open.filter(f=>f.type==='TPM').length})</span></div>
+  </div>`;
+  h+=`<h2>งานรอบนี้</h2>`;
+  h+=now_.length?`<div class="cards">${now_.map(([r,s])=>rcard(r,s)).join('')}</div>`:`<div class="empty">ไม่มีพื้นที่ที่ถึงกำหนดตรวจในสัปดาห์นี้</div>`;
+  if(missed.length)h+=`<h2>ค้างตรวจ (${missed.length})</h2><div class="cards">${missed.map(([r,s])=>rcard(r,s)).join('')}</div>`;
+  h+=`<div class="sec-h"><h2>ปฏิทินแผน ${S.year}</h2><div class="toolbar">
+    ${S.canEdit?`<button class="btn sm ${S.editPlan?'dark':''}" data-act="editplan">${S.editPlan?'✓ เสร็จสิ้นการแก้แผน':'✎ แก้ไขแผน'}</button>`:''}
+  </div></div>`;
+  if(S.editPlan)h+=`<div class="banner">โหมดแก้ไขแผน: แตะช่องสัปดาห์เพื่อเพิ่ม/ลบแผน · <span style="white-space:nowrap">เพิ่มพื้นที่ใหม่:</span>
+     <span style="display:inline-flex;gap:6px;margin-top:6px"><input class="in" id="newArea" placeholder="ชื่อพื้นที่/อุปกรณ์" style="min-height:38px;width:220px"><button class="btn sm" data-act="addarea">เพิ่ม</button></span></div>`;
+  h+=calendar(c);
+  h+=`<div class="legend"><span><i class="k-planned" style="border:2px solid var(--plan)"></i>ตามแผน</span><span><i style="background:var(--due)"></i>ถึงกำหนด</span><span><i style="background:var(--prog)"></i>กำลังตรวจ</span><span><i style="background:#9fd9b6"></i>ตรวจแล้ว (✓ = สัปดาห์ที่ตรวจจริง)</span><span><i style="background:#f3b3b3"></i>ค้างตรวจ</span><span><i style="background:var(--navy2);border-radius:50%"></i>ตรวจนอกแผน</span></div>`;
+  if(adhoc.length)h+=`<p class="muted">ตรวจนอกแผน ${adhoc.length} ครั้งในปีนี้</p>`;
+  el.innerHTML=h;
+}
+function rcard(r,s){const w=S.walks[r.id];const nf=S.findings.filter(f=>f.walkId===r.id).length;
+  return `<button class="rcard st-${s}" data-act="openround" data-id="${esc(r.id)}">
+   <div class="t">${esc(r.area.name)}</div>
+   <div class="s">${MTH[r.m-1]} · สัปดาห์ ${r.weeks.join(', ')} (${weekRange(r.m,r.weeks)})</div>
+   <div><span class="chip c-${s}">${ST_TXT[s]}</span> ${nf?`<span class="chip c-planned">ข้อพบ ${nf}</span>`:''} ${w?.date?`<span class="muted">ตรวจ ${fmtD(w.date)}</span>`:''}</div>${(w?.inspCodes||[]).length?`<div class="s">👥 ${esc(w.inspCodes.join(', '))}</div>`:''}</button>`}
+function calendar(c){
+  const n=slotOf(new Date()),cm=S.year===n.y?n.m:0;
+  let h='<div class="calwrap"><table class="cal"><thead><tr><th class="area" rowspan="2">Equipment / พื้นที่</th>';
+  for(let m=1;m<=12;m++)h+=`<th class="m ${m===cm?'now':''}" colspan="4">${MEN[m-1]}</th>`;
+  h+='</tr><tr>';for(let i=0;i<48;i++)h+=`<th class="w ${i===c?'now':''}" ${i%4===0?'style="border-left:1px solid var(--line)"':''}>${i%4+1}</th>`;h+='</tr></thead><tbody>';
+  for(const a of areas()){
+    const rs=rounds(a),rm={};rs.forEach(r=>rm[r.m]=r);
+    const doneW=new Set(a.done||[]);
+    Object.values(S.walks).forEach(w=>{if(w.areaId===a.id&&w.status==='done'&&w.planned&&w.doneSlot)doneW.add(w.doneSlot)});
+    const adhocW=new Set(Object.values(S.walks).filter(w=>w.areaId===a.id&&!w.planned&&w.date).map(w=>{const s=slotOf(w.date);return s.y===S.year?`${s.m}-${s.w}`:''}));
+    h+=`<tr><td class="area">${esc(a.name)}</td>`;
+    for(let i=0;i<48;i++){const m=Math.floor(i/4)+1,w=i%4+1,k=`${m}-${w}`;const inP=(a.plan||[]).includes(k);
+      let inner='';
+      if(inP){const s=rStatus(rm[m]);const x=doneW.has(k);inner=`<div class="cell k-${s} ${x?'x':''}">${x?'✓':''}</div>`}
+      else if(doneW.has(k)){inner=`<div class="cell k-done x">✓</div>`}
+      else if(adhocW.has(k)){inner=`<div class="cell adhoc"></div>`}
+      const click=S.editPlan||inP;
+      h+=`<td class="c ${i%4===0?'ms':''} ${i===c?'now':''} ${click?'click':''}" ${click?`data-act="cell" data-a="${esc(a.id)}" data-k="${k}"`:''}>${inner}</td>`}
+    h+='</tr>'}
+  return h+'</tbody></table></div>'}
+
+/* ---------------- WALK VIEW ---------------- */
+function selWalkDoc(){return S.sel?S.walks[S.sel.id]:null}
+function renderWalk(force){
+  const head=$('#walk-head'),body=$('#walk-body');
+  if(!S.sel){head.innerHTML='';body.innerHTML=walkPicker();return}
+  const a=areaById(S.sel.areaId);const w=selWalkDoc();
+  const focused=head.contains(document.activeElement)&&head.dataset.id===S.sel.id&&!force;
+  if(!focused){head.dataset.id=S.sel.id;head.innerHTML=walkHead(a,w)}
+  else{const chipBox=head.querySelector('#inspChips');if(chipBox)chipBox.innerHTML=inspChips(w);const cb=head.querySelector('#codeChips');if(cb)cb.innerHTML=codeChips(w,!S.canWrite||w?.status==='done')}
+  const fs=S.findings.filter(f=>f.walkId===S.sel.id),pend=S.outbox.filter(o=>(o.walk?.id||o.body?.walkId)===S.sel.id&&o.kind==='new');
+  let h=checklistPanel(w)+`<div class="sec-h"><h2>ข้อพบในการตรวจครั้งนี้ (${fs.length+pend.length})</h2></div>`;
+  if(S.canWrite&&w?.status!=='done')h+=`<button class="btn pri big" data-act="newf">＋ บันทึกข้อพบ (ถ่ายรูป / ระบุจุด)</button><div style="height:12px"></div>`;
+  h+=fs.length||pend.length?`<div class="flist">${pend.map(pendCard).join('')}${fs.map(fcard).join('')}</div>`:`<div class="empty">ยังไม่มีข้อพบ</div>`;
+  if(S.canWrite&&w&&w.status!=='done')h+=`<div style="height:16px"></div><button class="btn ok big" data-act="donewalk">✓ ปิดการตรวจ Walkdown ครั้งนี้</button>`;
+  if(S.canWrite&&w&&w.status==='done')h+=`<div style="height:16px"></div><button class="btn sm" data-act="reopenwalk">เปิดการตรวจนี้อีกครั้ง</button>`;
+  body.innerHTML=h;
+  resolve([...(w?.inspectorIds||[]),...fs.map(f=>f.createdBy),...fs.flatMap(f=>f.assigneeIds||[])]);
+}
+const insCodes=()=>S.inspectors?.list||[];
+S.op=(()=>{try{return localStorage.getItem('wd.op')||''}catch(e){return ''}})();
+function addCodes(p){const c=S.op||null;const f=o=>{for(const k of Object.keys(o))if(k.endsWith('By')&&o[k]!==null&&o[k]!==undefined&&!((k.slice(0,-2)+'Code') in o))o[k.slice(0,-2)+'Code']=c};f(p);if(p.tpm)f(p.tpm);return p}
+const who=(code,id)=>code||pname(id);
+function opBtn(){const b=$('#opBtn');if(!b)return;b.textContent=S.op?'👤 '+S.op:'👤 เลือกผู้ใช้งาน';b.classList.toggle('warn',!S.op&&insCodes().length>0)}
+function pickOp(after){const L=insCodes();if(!L.length){toast('ยังไม่มีรายชื่อผู้ตรวจ');return}
+  const m=document.createElement('div');m.className='mask';m.style.zIndex=75;
+  m.innerHTML=`<div class="modal" style="max-width:520px"><h3>ใครกำลังใช้งาน Tablet นี้?</h3><p class="muted">ชื่อนี้จะถูกบันทึกเป็นผู้บันทึก / ผู้ดำเนินการในทุกรายการ จนกว่าจะเปลี่ยน</p>
+   <div class="codes">${L.map(c=>`<button class="cchip ${S.op===c.code?'on':''}" data-op="${esc(c.code)}" title="${esc(c.name||'')}">${esc(c.code)}</button>`).join('')}</div>
+   <div class="mfoot"><button class="btn" data-op="">ยกเลิก</button></div></div>`;
+  m.addEventListener('click',e=>{const b=e.target.closest('[data-op]');if(!b)return;m.remove();if(!b.dataset.op)return;
+    S.op=b.dataset.op;try{localStorage.setItem('wd.op',S.op)}catch(_){}opBtn();toast('ผู้ใช้งาน: '+S.op);after&&after()});
+  document.body.appendChild(m)}
+function codeChips(w,ro){const on=new Set(w?.inspCodes||[]);const L=insCodes();
+  return (L.length?L.map(c=>`<button class="cchip ${on.has(c.code)?'on':''}" ${ro?'disabled':''} data-act="tcode" data-id="${esc(c.code)}" title="${esc(c.name||'')}">${esc(c.code)}</button>`).join(''):'<span class="muted">ยังไม่มีรายชื่อผู้ตรวจ</span>')
+   +(S.canEdit?`<button class="btn sm" data-act="editins" style="align-self:center">✎ แก้ไขรายชื่อ</button>`:'')}
+function editInspectors(){const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal" style="max-width:520px"><h3>รายชื่อผู้ตรวจ</h3><p class="muted">1 บรรทัด = 1 คน · ใส่ตัวย่อ หรือ "ตัวย่อ : ชื่อ" เช่น <b>NS : Narudech</b></p>
+   <textarea class="in" style="min-height:260px" data-ie="t">${esc(insCodes().map(c=>c.code+(c.name?' : '+c.name:'')).join('\n'))}</textarea>
+   <div class="mfoot"><button class="btn" data-ie="x">ยกเลิก</button><button class="btn pri" data-ie="ok">บันทึก</button></div></div>`;
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-ie]');if(!b||b.dataset.ie==='t')return;if(b.dataset.ie==='x')return m.remove();
+    const seen=new Set(),list=[];m.querySelector('textarea').value.split('\n').forEach(l=>{const [c,...n]=l.split(':');const code=c.trim().toUpperCase();if(code&&!seen.has(code)){seen.add(code);list.push({code,name:n.join(':').trim()})}});
+    b.disabled=true;try{await guard(()=>db.doc('config/inspectors').set({list}));m.remove();toast('บันทึกรายชื่อแล้ว')}catch(err){b.disabled=false}});
+  document.body.appendChild(m)}
+function inspChips(w){const ids=w?.inspectorIds||[];
+  return ids.map(id=>`<span class="pchip"><img alt="" src="${esc(S.prof[id]?.avatarUrl||'')}">${esc(pname(id))}${S.canWrite&&w.status!=='done'?`<button data-act="rminsp" data-id="${esc(id)}" aria-label="ลบ">×</button>`:''}</span>`).join('')||'<span class="muted">—</span>'}
+function walkHead(a,w){
+  const sel=S.sel,ro=!S.canWrite||w?.status==='done';
+  const st=sel.planned?rStatus({...sel,area:a||{done:[]},weeks:sel.weeks,m:sel.m,id:sel.id}):(w?.status==='done'?'done':'progress');
+  const sub=sel.planned?`รอบ ${MTH[sel.m-1]} · สัปดาห์ ${sel.weeks.join(', ')} (${weekRange(sel.m,sel.weeks)})`:'ตรวจนอกแผน';
+  let h=`<div class="panel" style="margin-top:4px"><div class="whead"><div><div class="muted"><a href="#today">← กลับหน้าแรก</a> · <a href="#walk" data-act="clearsel">เลือกพื้นที่อื่น</a></div>
+    <h3>${esc(a?.name||sel.areaId)}</h3><div class="muted">${sub}</div></div><div><span class="chip c-${st}">${ST_TXT[st]}</span></div></div>`;
+  if(!w){h+=S.canWrite?`<div style="margin-top:14px"><button class="btn dark big" data-act="startwalk">เริ่มตรวจ Walkdown</button></div>`:`<p class="muted">ยังไม่เริ่มตรวจ</p>`;return h+'</div>'}
+  h+=`<div class="row"><div><label class="f">วันที่ตรวจ</label><input type="date" class="in" data-wf="date" value="${esc(w.date||'')}" ${ro?'disabled':''}></div>
+     <div><label class="f">ผู้ร่วมตรวจอื่นๆ (พิมพ์ชื่อ)</label><input class="in" data-wf="others" value="${esc(w.others||'')}" placeholder="เช่น ผจ.ฝ่าย, ผู้แทน Contractor" ${ro?'disabled':''}></div></div>
+   <label class="f">ผู้ตรวจ (แตะเพื่อเลือก)</label><div class="codes" id="codeChips">${codeChips(w,ro)}</div>
+   <label class="f">ผู้ตรวจจากรายชื่อในระบบ (ถ้ามี)</label><div class="peop" id="inspChips">${inspChips(w)}</div>
+   ${ro||!user?'':pickBox('walk','ค้นหาชื่อเพื่อนร่วมงานเพื่อเพิ่มเป็นผู้ตรวจ…')}
+   ${actPhotos(w,ro)}
+   <label class="f">หมายเหตุการตรวจ</label><textarea class="in" data-wf="note" ${ro?'disabled':''} placeholder="สภาพทั่วไป, กิจกรรมในพื้นที่ ฯลฯ">${esc(w.note||'')}</textarea>
+   ${w.status==='done'?`<p class="muted">ปิดการตรวจเมื่อ ${fmtD(w.completedAt)}</p>`:''}</div>`;
+  return h}
+function walkPicker(){
+  if(!S.plan)return '<div class="empty">ยังไม่มีแผน</div>';
+  const st=allRounds().map(r=>[r,rStatus(r)]);
+  const cur=st.filter(([,s])=>s==='due'||s==='progress'),mis=st.filter(([,s])=>s==='missed'),nxt=st.filter(([,s])=>s==='planned').slice(0,8);
+  let h=`<h2>เลือกพื้นที่ที่จะตรวจ</h2>`;
+  h+=cur.length?`<div class="cards">${cur.map(([r,s])=>rcard(r,s)).join('')}</div>`:'<div class="empty">ไม่มีพื้นที่ที่ถึงกำหนดสัปดาห์นี้</div>';
+  if(mis.length)h+=`<h2>ค้างตรวจ</h2><div class="cards">${mis.map(([r,s])=>rcard(r,s)).join('')}</div>`;
+  if(nxt.length)h+=`<h2>รอบถัดไป</h2><div class="cards">${nxt.map(([r,s])=>rcard(r,s)).join('')}</div>`;
+  const ad=Object.entries(S.walks).filter(([,w])=>!w.planned).sort((x,y)=>(y[1].date||'').localeCompare(x[1].date||''));
+  h+=`<h2>พบสิ่งผิดปกตินอกแผน?</h2><button class="mode d" style="width:100%" data-act="daily"><span class="ic" style="background:var(--acc)">⚡</span><span><b>บันทึก Daily</b><span>ไม่ต้องเลือกพื้นที่ล่วงหน้า</span></span></button>`;
+  if(false)h+=`<h2>ตรวจนอกแผน</h2>`;
+  if(false)h+=`<div class="toolbar"><select class="in" id="adArea" style="max-width:320px">${areas().map(a=>`<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select><button class="btn dark" data-act="adhoc">เริ่ม Walkdown นอกแผน</button></div>`;
+  if(ad.length)h+=`<div class="cards">${ad.map(([id,w])=>`<button class="rcard st-${w.status==='done'?'done':'progress'}" data-act="openadhoc" data-id="${esc(id)}"><div class="t">${esc(areaName(w.areaId))}</div><div class="s">นอกแผน · ${fmtD(w.date)}</div><div><span class="chip c-${w.status==='done'?'done':'progress'}">${w.status==='done'?'ตรวจแล้ว':'กำลังตรวจ'}</span></div></button>`).join('')}</div>`;
+  return h}
+
+/* ---------------- FINDINGS VIEW ---------------- */
+function fcard(f){const p=(f.photos||[])[0];
+  return `<button class="fcard" data-act="viewf" data-id="${esc(f._id)}"><div class="ph">${p?`<img loading="lazy" alt="" src="${esc(blobUrl(p.id))}">${p.pin?`<span class="pin" style="left:${p.pin.x*100}%;top:${p.pin.y*100}%"></span>`:''}`:'<div class="nophoto">ไม่มีรูป</div>'}</div>
+   <div class="bd"><div class="meta">${isDaily(f)?'<span class="chip c-daily">⚡ Daily</span>':''}<span class="chip c-${f.type==='TPM'?'tpm':'sub'}">${TYPE_TXT[f.type]||esc(f.type)}${f.sub?' · '+esc(f.sub):''}</span>${f.sev?`<span class="chip c-${f.sev==='High'?'high':f.sev==='Medium'?'med':'low'}">${SEV[f.sev]||esc(f.sev)}</span>`:''}${fstChip(f)}</div>
+   <div class="loc">📍 ${esc(f.location)}</div><div class="dt">${esc(f.detail)}</div>
+   <div class="muted">${esc(areaName(f.areaId))} · ${fmtD(f.createdAt)}${f.createdCode?' · โดย '+esc(f.createdCode):''}${f.tagNo?' · Tag '+esc(f.tagNo):''}${f.sapNo?' · SAP '+esc(f.sapNo):''}${f.tpm?.notiNo?' · Noti '+esc(f.tpm.notiNo):''}${f.tpm?.woNo?' · WO '+esc(f.tpm.woNo):''}${f.due&&f.status!=='Closed'?' · กำหนด '+fmtD(f.due):''}</div>
+   ${(f.assigneeIds||[]).length?`<div class="muted">👤 ${(f.assigneeIds||[]).map(i=>esc(pname(i))).join(', ')}</div>`:''}</div></button>`}
+function closeRate(a){const c=a.filter(f=>f.status==='Closed').length;return a.length?`${c}/${a.length}`:'0'}
+function avgDays(a){const c=a.filter(f=>f.status==='Closed'&&f.closedAt&&f.createdAt);if(!c.length)return '-';return (c.reduce((t,f)=>t+(new Date(f.closedAt)-new Date(f.createdAt))/864e5,0)/c.length).toFixed(1)}
+function filtered(){const F=S.flt,q=F.q.trim().toLowerCase();
+  return S.findings.filter(f=>(!F.src||(F.src==='daily'?isDaily(f):!isDaily(f)))&&(!F.area||f.areaId===F.area)&&(!F.type||f.type===F.type)&&(!F.status||(F.status==='active'?f.status!=='Closed':F.status==='overdue'?isOver(f):F.status==='nonoti'?(f.type==='TPM'&&!f.tpm?.notiNo&&f.status!=='Closed'):F.status==='nowo'?(f.type==='TPM'&&f.tpm?.notiNo&&!f.tpm?.woNo&&f.status!=='Closed'):f.status===F.status))&&(!F.mine||(f.assigneeIds||[]).includes(S.me?.id))&&
+   (!q||[fDate(f),f.location,f.detail,f.tagNo,f.equip,f.resp,f.sapNo,f.tpm?.notiNo,f.tpm?.woNo,f.tpm?.funcLoc,f.tpm?.equipNo].join(' ').toLowerCase().includes(q)))}
+function renderFindings(){
+  const el=$('#v-findings');
+  if(!S.findReady&&db){el.innerHTML='<div class="empty"><span class="spin"></span> กำลังโหลดข้อพบ…</div>';return}
+  const keepQ=document.activeElement?.id==='fq';
+  const list=filtered(),F=S.flt;
+  const all=S.findings,open=all.filter(f=>f.status!=='Closed');
+  let h=`<div class="sec-h"><h2>ข้อพบทั้งหมด ปี ${S.year}</h2><div class="toolbar">${downloads?`<button class="btn sm" data-act="exportlog">⬇ Log Sub / Tag</button><button class="btn sm" data-act="export">⬇ Excel ทั้งหมด</button>`:''}</div></div>
+   <div class="kpis" style="margin-bottom:12px">
+    <div class="kpi"><b>${all.length}</b><span>ข้อพบทั้งหมด</span></div>
+    <div class="kpi"><b style="color:var(--miss)">${open.length}</b><span>ยังไม่ปิด (Sub ${open.filter(f=>f.type==='SUB').length} · TPM ${open.filter(f=>f.type==='TPM').length})</span></div>
+    <div class="kpi"><b style="color:${all.filter(isOver).length?'var(--miss)':'inherit'}">${all.filter(isOver).length}</b><span>เกินกำหนดแก้ไข</span></div>
+    <div class="kpi"><b>${all.filter(f=>f.status==='Verify').length}</b><span>รอตรวจยืนยันปิด</span></div>
+    <div class="kpi"><b style="color:${all.filter(f=>f.type==='TPM'&&!f.tpm?.notiNo&&f.status!=='Closed').length?'var(--due)':'inherit'}">${all.filter(f=>f.type==='TPM'&&!f.tpm?.notiNo&&f.status!=='Closed').length}</b><span>TPM Tag ยังไม่ออก Notification</span></div>
+    <div class="kpi"><b>${closeRate(all)}</b><span>ปิดแล้ว · เฉลี่ย ${avgDays(all)} วัน/รายการ</span></div>
+   </div>
+   <div class="filters">
+    <select class="in" data-flt="area"><option value="">ทุกพื้นที่</option>${areas().map(a=>`<option value="${esc(a.id)}" ${F.area===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select>
+    <select class="in" data-flt="src"><option value="">Monthly + Daily</option><option value="monthly" ${F.src==='monthly'?'selected':''}>📋 Monthly Walkdown</option><option value="daily" ${F.src==='daily'?'selected':''}>⚡ Daily</option></select>
+    <select class="in" data-flt="type"><option value="">ทุกประเภท</option><option value="SUB" ${F.type==='SUB'?'selected':''}>Sub-standard</option><option value="TPM" ${F.type==='TPM'?'selected':''}>TPM Tag</option></select>
+    <select class="in" data-flt="status">${[['active','ยังไม่ปิดทั้งหมด'],['overdue','เกินกำหนด'],['Open','Open'],['InProgress','กำลังแก้ไข'],['Verify','รอตรวจยืนยัน'],['Closed','ปิดแล้ว'],['nonoti','TPM ยังไม่ออก Noti'],['nowo','TPM มี Noti แต่ยังไม่มี WO'],['','ทุกสถานะ']].map(([v,t])=>`<option value="${v}" ${F.status===v?'selected':''}>${t}</option>`).join('')}</select>
+    ${S.me?.id?`<button class="btn ${F.mine?'dark':''}" data-act="mine">👤 งานที่มอบหมายให้ฉัน</button>`:''}
+    <input class="in" id="fq" data-flt="q" placeholder="ค้นหา จุดที่พบ / Tag / รายละเอียด" value="${esc(F.q)}">
+   </div>`;
+  h+=list.length?`<div class="flist">${list.map(fcard).join('')}</div>`:'<div class="empty">ไม่มีข้อพบตามเงื่อนไข</div>';
+  el.innerHTML=h;resolve(list.flatMap(f=>f.assigneeIds||[]));
+  if(keepQ){const i=$('#fq');i.focus();i.setSelectionRange(i.value.length,i.value.length)}
+}
+
+/* ---------------- MONTH SCHEDULE VIEW ---------------- */
+const DOW=['จ.','อ.','พ.','พฤ.','ศ.','ส.','อา.'];
+const DOWF=['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
+const SHORT={ua:'ULA',ssl:'SSL',gangway:'GW',berth2:'B2',qrh:'QRH',cioms:'CIOMS',lsa:'LSA',trestle:'TRS'};
+const shortOf=a=>a.short||SHORT[a.id]||a.name.split(/[\s(&,]+/).filter(Boolean).map(w=>w[0]).join('').toUpperCase().slice(0,4);
+const ymd=(y,m,d)=>`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+function monthItems(m){const out=[];
+  allRounds().filter(r=>r.m===m).forEach(r=>{const w=S.walks[r.id],sc=S.sched[r.id],st=rStatus(r);
+    const date=(w?.status==='done'&&w.date)?w.date:(sc?.date||(w?.date&&st==='progress'?w.date:''));
+    out.push({kind:'plan',r,w,sc,st,date,codes:(w?.inspCodes?.length?w.inspCodes:sc?.inspCodes)||[],area:r.area})});
+  Object.entries(S.walks).filter(([,w])=>!w.planned&&w.kind!=='daily'&&w.date&&+w.date.slice(5,7)===m&&+w.date.slice(0,4)===S.year)
+    .forEach(([id,w])=>out.push({kind:'adhoc',id,w,st:w.status==='done'?'done':'progress',date:w.date,codes:w.inspCodes||[],area:areaById(w.areaId)||{id:w.areaId,name:w.areaId}}));
+  return out}
+function renderMonth(){const el=$('#v-month');
+  if(S.planState==='loading'){el.innerHTML='<div class="empty"><span class="spin"></span> กำลังโหลด…</div>';return}
+  if(!S.plan){el.innerHTML=`<div class="empty">ยังไม่มีแผน Walkdown ของปี ${S.year}</div>`;return}
+  const n=new Date(),cm=S.year===n.getFullYear()?n.getMonth()+1:1;if(!S.month)S.month=cm;const m=S.month,y=S.year;
+  const items=monthItems(m),byDay={};items.filter(i=>i.date).forEach(i=>{(byDay[i.date]=byDay[i.date]||[]).push(i)});
+  const undated=items.filter(i=>!i.date),tdy=today();
+  let h=`<div class="mtabs">${MTH.map((t,i)=>{const c=monthItems(i+1).length;return `<button class="${i+1===m?'on':''} ${i+1===cm&&S.year===n.getFullYear()?'cur':''}" data-act="mon" data-id="${i+1}">${t}${c?`<small>${c}</small>`:''}</button>`}).join('')}</div>`;
+  const done=items.filter(i=>i.st==='done').length;
+  h+=`<div class="sec-h"><h2 style="margin-top:14px">ตารางตรวจ ${MTH[m-1]} ${y+543}</h2>${downloads?`<button class="btn dark sm" data-act="mreport" data-id="${m}">📄 Slide รายงานเดือนนี้</button>`:''}<div class="muted" style="width:100%">${items.length} รายการ · ตรวจแล้ว ${done} · ยังไม่กำหนดวัน ${undated.length}</div></div>`;
+  // calendar
+  const first=(new Date(y,m-1,1).getDay()+6)%7,days=dim(y,m);
+  h+=`<div class="mcal">${DOW.map(d=>`<div class="dh">${d}</div>`).join('')}`;
+  for(let i=0;i<first;i++)h+='<div class="dc off"></div>';
+  for(let d=1;d<=days;d++){const k=ymd(y,m,d),its=byDay[k]||[];const wk=Math.min(4,Math.ceil(d/7));
+    const inWin=items.some(i=>i.kind==='plan'&&i.st!=='done'&&i.r.weeks.includes(wk));
+    const dn=S.findings.filter(f=>isDaily(f)&&fDate(f)===k).length;
+    h+=`<div class="dc ${k===tdy?'today':''} ${inWin?'win':''}"><div class="dn">${d}</div>${dn?`<button class="dly" data-act="dailyday" data-id="${k}">⚡ Daily ${dn}</button>`:''}${its.map(i=>`<button class="ev k-${i.st}" data-act="${i.kind==='plan'?'openround':'openadhoc'}" data-id="${esc(i.kind==='plan'?i.r.id:i.id)}" title="${esc(i.area.name)}">${esc(shortOf(i.area))}${i.kind==='adhoc'?' ◆':''}</button>`).join('')}</div>`}
+  h+='</div><div class="legend"><span><i style="background:#fff6e0;border:1px solid #f0d9a0"></i>ช่วงสัปดาห์ตามแผน</span><span><i style="background:var(--due)"></i>ถึงกำหนด</span><span><i style="background:var(--prog)"></i>กำลังตรวจ</span><span><i style="background:var(--done)"></i>ตรวจแล้ว</span><span><i style="background:var(--miss)"></i>ค้างตรวจ</span><span><i style="background:#8da9c4"></i>ตามแผน</span></div>';
+  // list
+  const sorted=[...items].sort((a,b)=>(a.date||'9').localeCompare(b.date||'9'));
+  h+=`<h2>รายการตรวจเดือน${MTH[m-1]}</h2>`;
+  h+=sorted.length?`<div class="mlist">${sorted.map(i=>{const d=i.date?new Date(i.date+'T00:00'):null;
+    const win=i.kind==='plan'?`สัปดาห์ ${i.r.weeks.join(', ')} (${weekRange(i.r.m,i.r.weeks)})`:'ตรวจนอกแผน';
+    return `<div class="mrow st-${i.st}">
+     <div class="md">${d?`<b>${d.getDate()}</b><span>${DOWF[d.getDay()]}</span>`:'<span class="nd">ยังไม่<br>กำหนดวัน</span>'}</div>
+     <div class="mi"><div class="t">${esc(i.area.name)}</div><div class="muted">${win}</div>
+      <div class="meta" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><span class="chip c-${i.st}">${ST_TXT[i.st]}</span>${i.codes.length?`<span class="chip c-planned">👥 ${esc(i.codes.join(', '))}</span>`:''}${i.kind==='plan'&&i.sc?.date&&i.w?.status==='done'&&i.w.date!==i.sc.date?`<span class="muted">นัดไว้ ${fmtD(i.sc.date)}</span>`:''}</div></div>
+     <div class="ma">${i.kind==='plan'&&S.canWrite&&i.st!=='done'?`<button class="btn sm" data-act="setdate" data-id="${esc(i.r.id)}">📅 ${i.sc?.date?'เปลี่ยนวัน':'กำหนดวัน'}</button>`:''}
+      <button class="btn sm ${i.st==='done'?'':'dark'}" data-act="${i.kind==='plan'?'openround':'openadhoc'}" data-id="${esc(i.kind==='plan'?i.r.id:i.id)}">${i.st==='done'?'ดูผล':i.w?'ตรวจต่อ':'เริ่มตรวจ'}</button></div></div>`}).join('')}</div>`:'<div class="empty">ไม่มีแผนตรวจในเดือนนี้</div>';
+  el.innerHTML=h}
+function setDate(rid){const r=allRounds().find(x=>x.id===rid);if(!r)return;const sc=S.sched[rid]||{};let codes=new Set(sc.inspCodes||[]);
+  const y=S.year,m=r.m,a=(r.weeks[0]-1)*7+1,l=r.weeks[r.weeks.length-1],b=l<4?l*7:dim(y,m);
+  const mk=()=>insCodes().map(c=>`<button class="cchip ${codes.has(c.code)?'on':''}" data-sc="${esc(c.code)}">${esc(c.code)}</button>`).join('')||'<span class="muted">ยังไม่มีรายชื่อผู้ตรวจ</span>';
+  const md=document.createElement('div');md.className='mask';md.style.zIndex=70;
+  md.innerHTML=`<div class="modal" style="max-width:560px"><h3>กำหนดวันตรวจ</h3><div class="muted">${esc(r.area.name)} · แผน ${weekRange(m,r.weeks)}</div>
+   <label class="f">วันที่ตรวจ</label><input type="date" class="in" data-sd value="${esc(sc.date||ymd(y,m,a))}" min="${ymd(y,m,1)}" max="${ymd(y,m,dim(y,m))}">
+   <div class="muted" data-sw></div>
+   <label class="f">ผู้ตรวจที่ได้รับมอบหมาย</label><div class="codes" data-sl>${mk()}</div>
+   <div class="mfoot">${sc.date?'<button class="btn danger" data-sx="clr">ล้างวัน</button>':''}<button class="btn" data-sx="x">ยกเลิก</button><button class="btn pri" data-sx="ok">บันทึก</button></div></div>`;
+  const chk=()=>{const v=md.querySelector('[data-sd]').value;const d=+v.slice(8,10);md.querySelector('[data-sw]').textContent=v&&(d<a||d>b)?`⚠ อยู่นอกช่วงสัปดาห์ตามแผน (${a}–${b})`:''};
+  md.addEventListener('input',chk);chk();
+  md.addEventListener('click',async e=>{const c=e.target.closest('[data-sc]');if(c){const k=c.dataset.sc;codes.has(k)?codes.delete(k):codes.add(k);c.classList.toggle('on');return}
+    const b2=e.target.closest('[data-sx]');if(!b2)return;if(b2.dataset.sx==='x')return md.remove();
+    const doc=b2.dataset.sx==='clr'?{date:'',inspCodes:[...codes]}:{date:md.querySelector('[data-sd]').value,inspCodes:insCodes().map(x=>x.code).filter(x=>codes.has(x))};
+    if(b2.dataset.sx==='ok'&&!doc.date)return toast('กรุณาเลือกวันที่');
+    b2.disabled=true;try{await guard(()=>db.doc('schedule/'+rid).set({...doc,year:y,m,areaId:r.area.id,updatedAt:new Date().toISOString(),updatedBy:S.me?.id||null,updatedCode:S.op||null}));md.remove();toast(doc.date?`นัดตรวจ ${fmtD(doc.date)} แล้ว`:'ล้างวันแล้ว')}catch(err){b2.disabled=false}});
+  document.body.appendChild(md)}
+
+/* ---------------- TODAY (home) ---------------- */
+const DOWT=['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์'];
+function renderToday(){const el=$('#v-today');
+  if(S.planState==='loading'){el.innerHTML='<div class="empty"><span class="spin"></span> กำลังโหลด…</div>';return}
+  const d=new Date(),td=today(),cm=d.getMonth()+1;
+  const rs=S.plan?allRounds().map(r=>({r,st:rStatus(r),w:S.walks[r.id],sc:S.sched[r.id]})):[];
+  const thisM=rs.filter(i=>i.r.m===cm&&S.year===d.getFullYear()),doneM=thisM.filter(i=>i.st==='done').length;
+  const pend=rs.filter(i=>i.st!=='done'&&i.st!=='missed');
+  const dated=pend.filter(i=>i.sc?.date&&i.sc.date>=td).sort((a,b)=>a.sc.date.localeCompare(b.sc.date));
+  const nx=dated[0]?.sc.date,nxN=nx?dated.filter(i=>i.sc.date===nx).length:0;
+  const due=pend.filter(i=>i.st==='due'||i.st==='progress');
+  const missed=rs.filter(i=>i.st==='missed').length;
+  const F_=S.findings,dT=F_.filter(f=>isDaily(f)&&fDate(f)===td).length,dM=F_.filter(f=>isDaily(f)&&fDate(f).slice(0,7)===td.slice(0,7)).length;
+  const open=F_.filter(f=>f.status!=='Closed').length,over=F_.filter(isOver).length,ver=F_.filter(f=>f.status==='Verify').length;
+  const nd=nx?new Date(nx+'T00:00'):null,dleft=nd?Math.round((nd-new Date(td+'T00:00'))/864e5):null;
+  const nxTxt=nd?(dleft===0?'วันนี้':dleft===1?'พรุ่งนี้':`อีก ${dleft} วัน`):'';
+  let h=`<div class="hero"><div class="muted">${DOWT[d.getDay()]} ${d.getDate()} ${MTH[d.getMonth()]} ${d.getFullYear()+543}</div>
+    <div class="hi">${S.op?`สวัสดี ${esc(S.op)}`:'สวัสดี'}</div><div class="muted" style="font-size:16px">วันนี้จะตรวจแบบไหน?</div>
+    ${S.op?'':`<button class="btn pri" style="margin-top:10px" data-act="pickop">👤 เลือกว่าคุณคือใคร</button>`}</div>
+  <div class="big2">
+   <button class="bigc mo" data-act="go" data-id="month">
+     <div class="bi">📋</div><div class="bt">Monthly Walkdown</div><div class="bs">ตรวจตามแผนประจำเดือน</div>
+     <div class="bk">${nd?`<div><small>นัดตรวจครั้งถัดไป</small><b>${DOWT[nd.getDay()]} ${nd.getDate()} ${MTH[nd.getMonth()]}</b><span>${nxTxt} · ${nxN} พื้นที่</span></div>`:due.length?`<div><small>ถึงกำหนดตรวจ</small><b>${due.length} พื้นที่</b><span>ยังไม่นัดวัน</span></div>`:`<div><small>สถานะ</small><b>ไม่มีงานค้าง</b></div>`}
+       ${thisM.length?`<div><small>${MTH[cm-1]} ตรวจแล้ว</small><b>${doneM}/${thisM.length}</b><span class="pbar"><i style="width:${doneM/thisM.length*100}%"></i></span></div>`:''}</div>
+     <div class="go">เปิดตารางตรวจ ›</div></button>
+   <button class="bigc dy" data-act="daily">
+     <div class="bi">⚡</div><div class="bt">Daily</div><div class="bs">พบสิ่งผิดปกติ บันทึกได้ทันที ไม่ต้องเลือกพื้นที่</div>
+     <div class="bk"><div><small>วันนี้</small><b>${dT}</b><span>รายการ</span></div><div><small>เดือนนี้</small><b>${dM}</b><span>รายการ</span></div></div>
+     <div class="go">＋ บันทึกสิ่งที่พบ</div></button>
+  </div>`;
+  const pills=[[over,'เกินกำหนด','overdue','red'],[ver,'รอยืนยันปิด','Verify','amb'],[open,'ยังไม่ปิด','active','gry']].filter(x=>x[0]);
+  h+=`<div class="follow">${pills.length?`<span class="fl">ต้องติดตาม</span>${pills.map(([n,t,k,c])=>`<button class="pill ${c}" data-act="goflt" data-id="${k}"><b>${n}</b> ${t}</button>`).join('')}`:'<span class="fl">✓ ไม่มีข้อพบค้าง</span>'}
+    ${missed?`<button class="pill red" data-act="go" data-id="month">⚠ ค้างตรวจ ${missed} พื้นที่</button>`:''}</div>`;
+  el.innerHTML=h}
+const tile=(k,t,n,c)=>`<button class="tile" data-act="goflt" data-id="${k}"><span>${t}</span><b style="${c?'color:'+c:''}">${n}</b></button>`;
+
+/* ---------------- walk activity photos ---------------- */
+function actPhotos(w,ro){const ps=w?.photos||[];
+  return `<label class="f">รูปการตรวจ (บรรยากาศ / ทีมตรวจหน้างาน) — ใช้ใน Slide รายงานประจำเดือน</label><div class="aph">${ps.map(p=>`<div class="at"><img alt="" src="${esc(blobUrl(p.id))}">${ro?'':`<button data-act="rmact" data-id="${esc(p.id)}" aria-label="ลบรูป">×</button>`}</div>`).join('')}
+   ${ro||!assets?'':`<label class="at add"><span>📷<br>เพิ่มรูป</span><input type="file" accept="image/*" capture="environment" data-actph hidden></label>`}${!ps.length&&ro?'<span class="muted">—</span>':''}</div>`}
+async function addActPhoto(file){const w=selWalkDoc();if(!w)return;toast('กำลังอัปโหลดรูป…',8000);
+  try{const r=await tmo(assets.upload(await compress(file)),90000);await updWalk({photos:[...(w.photos||[]),{id:r.id,at:new Date().toISOString(),by:S.op||null}]});toast('เพิ่มรูปการตรวจแล้ว');renderWalk(true)}
+  catch(e){toast('อัปโหลดรูปไม่สำเร็จ ลองใหม่เมื่อมีสัญญาณ',4000)}}
+
+/* ---------------- monthly 1-page report ---------------- */
+let RP=null;
+function monthData(m){const y=S.year;
+  const rounds=allRounds().filter(r=>r.m===m).map(r=>{const w=S.walks[r.id],sc=S.sched[r.id];return {r,w,st:rStatus(r),date:(w?.date&&w.status==='done')?w.date:(sc?.date||w?.date||''),codes:(w?.inspCodes?.length?w.inspCodes:sc?.inspCodes)||[]}});
+  const fs=S.findings.filter(f=>isDaily(f)?(+fDate(f).slice(5,7)===m&&+fDate(f).slice(0,4)===y):(f.m===m&&f.year===y));
+  const mo=fs.filter(f=>!isDaily(f)),dy=fs.filter(isDaily);
+  const cnt=a=>({sub:a.filter(f=>f.type==='SUB').length,uc:a.filter(f=>f.sub==='Unsafe Condition').length,ua:a.filter(f=>f.sub==='Unsafe Act').length,
+    tag:a.filter(f=>f.type==='TPM').length,wt:a.filter(f=>f.sub==='White Tag').length,rt:a.filter(f=>f.sub==='Red Tag').length,closed:a.filter(f=>f.status==='Closed').length,all:a.length});
+  const cand=[];rounds.forEach(x=>(x.w?.photos||[]).forEach(p=>cand.push({id:p.id,pin:null,cap:`${x.r.area.name} · ${x.w.date?fmtD(x.w.date):''}`,kind:'act'})));
+  const sevO={High:0,Medium:1,Low:2};[...fs].sort((a,b)=>(sevO[a.sev]??3)-(sevO[b.sev]??3)).forEach(f=>{const p=(f.photos||[])[0];if(p)cand.push({id:p.id,pin:p.pin,cap:`${f.sub||TYPE_TXT[f.type]} · ${areaName(f.areaId)}`,kind:'f'})});
+  return {m,y,rounds,fs,mo,dy,c:cnt(fs),cm:cnt(mo),cd:cnt(dy),cand}}
+function autoSummary(D){const L=[];const done=D.rounds.filter(x=>x.st==='done');
+  L.push(`Monthly Walkdown ตรวจแล้ว ${done.length}/${D.rounds.length} พื้นที่${done.length?` (${[...new Set(done.map(x=>x.date))].filter(Boolean).map(fmtD).join(', ')})`:''}`);
+  L.push(`พบ Sub-standard ${D.c.sub} รายการ (Unsafe Condition ${D.c.uc} / Unsafe Act ${D.c.ua}) · TPM Tag ${D.c.tag} รายการ (White ${D.c.wt} / Red ${D.c.rt})`);
+  if(D.dy.length)L.push(`จาก Daily ${D.dy.length} รายการ`);
+  L.push(`แก้ไขแล้วเสร็จ ${D.c.closed}/${D.c.all} รายการ`);
+  const sevO={High:0,Medium:1,Low:2};[...D.fs].sort((a,b)=>(sevO[a.sev]??3)-(sevO[b.sev]??3)).slice(0,4).forEach(f=>L.push(`${areaName(f.areaId)}: ${f.location} — ${f.detail}${f.status==='Closed'?' (ปิดแล้ว)':''}`));
+  return L.join('\n')}
+function openReport(m){const D=monthData(m||S.month||new Date().getMonth()+1);
+  RP={D,sel:D.cand.slice(0,6).map(c=>c.id),text:autoSummary(D)};drawReport()}
+function drawReport(){const {D}=RP;const c=D.c;
+  $('#modal').innerHTML=`<div class="mask"><div class="modal" style="max-width:900px"><h3>📄 Slide รายงานประจำเดือน</h3>
+   <div class="toolbar"><select class="in" data-rpm style="max-width:200px">${MTH.map((t,i)=>`<option value="${i+1}" ${i+1===D.m?'selected':''}>${t} ${D.y+543}</option>`).join('')}</select><span class="muted">ข้อมูลทั้งหมดดึงจากแอปอัตโนมัติ แก้ข้อความสรุปและเลือกรูปได้ก่อนดาวน์โหลด</span></div>
+   <div class="kpis" style="margin-top:6px">
+    <div class="kpi"><b>${D.rounds.filter(x=>x.st==='done').length}/${D.rounds.length}</b><span>Monthly Walkdown ตรวจแล้ว</span></div>
+    <div class="kpi"><b style="color:#a04f00">${c.sub}</b><span>Sub-standard (UC ${c.uc} / UA ${c.ua})</span></div>
+    <div class="kpi"><b style="color:#a11d1d">${c.tag}</b><span>TPM Tag (White ${c.wt} / Red ${c.rt})</span></div>
+    <div class="kpi"><b>${D.dy.length}</b><span>จาก Daily</span></div></div>
+   <label class="f">สรุปประเด็น (1 บรรทัด = 1 bullet)</label><textarea class="in" data-rpt style="min-height:150px">${esc(RP.text)}</textarea>
+   <label class="f">เลือกรูปลง Slide (สูงสุด 6 รูป · เลือก ${RP.sel.length}) — รูปการตรวจขึ้นก่อน ตามด้วยรูปข้อพบ</label>
+   <div class="rpg">${D.cand.length?D.cand.map(p=>{const i=RP.sel.indexOf(p.id);return `<button class="rpc ${i>=0?'on':''}" data-rpp="${esc(p.id)}"><span class="pinwrap"><img alt="" src="${esc(blobUrl(p.id))}">${p.pin?`<span class="pin" style="left:${p.pin.x*100}%;top:${p.pin.y*100}%;width:18px;height:18px;margin:-9px 0 0 -9px;border-width:3px"></span>`:''}</span>${i>=0?`<i>${i+1}</i>`:''}<small>${p.kind==='act'?'📷 ':''}${esc(p.cap)}</small></button>`}).join(''):'<div class="muted">เดือนนี้ยังไม่มีรูป — เพิ่ม "รูปการตรวจ" ได้ในหน้าตรวจของแต่ละพื้นที่</div>'}</div>
+   <div class="mfoot"><button class="btn" data-act="closem">ปิด</button><button class="btn pri" data-rpdl>⬇ ดาวน์โหลด PowerPoint</button></div></div></div>`}
+function loadPptx(){return window.PptxGenJS?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/pptxgenjs@4.0.1/dist/pptxgen.bundle.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
+async function imgData(id,pin,W=900){const im=await loadImg(blobUrl(id));if(!im)return null;const k=Math.min(1,W/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);
+  const x=c.getContext('2d');x.drawImage(im,0,0,c.width,c.height);if(pin){x.strokeStyle='#ff2d2d';x.lineWidth=Math.max(4,c.width/120);x.beginPath();x.arc(pin.x*c.width,pin.y*c.height,c.width/18,0,Math.PI*2);x.stroke()}
+  return {data:c.toDataURL('image/jpeg',.82),r:c.width/c.height}}
+async function buildPptx(btn){const {D}=RP;btn.disabled=true;btn.innerHTML='<span class="spin"></span> กำลังสร้าง Slide…';
+  try{await loadPptx();const P=new PptxGenJS();P.layout='LAYOUT_WIDE';const FT='Leelawadee UI';const s=P.addSlide();s.background={color:'FFFFFF'};
+    const NAV='13315C',OR='F28C28',INK='1B2430',MU='5D6B7A';
+    s.addShape(P.ShapeType.rect,{x:0,y:0,w:13.33,h:0.85,fill:{color:NAV}});
+    s.addShape(P.ShapeType.rect,{x:0,y:0.85,w:13.33,h:0.06,fill:{color:OR}});
+    s.addText(`Safety Walkdown Report — ${['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'][D.m-1]} ${D.y+543}`,{x:0.4,y:0.12,w:8.6,h:0.62,fontFace:FT,fontSize:24,bold:true,color:'FFFFFF'});
+    s.addText('TPM & Manager Safety Walkdown · LMPT2 Marine Operation',{x:8.3,y:0.12,w:4.65,h:0.62,fontFace:FT,fontSize:12,color:'CFE0F5',align:'right'});
+    const c=D.c,done=D.rounds.filter(x=>x.st==='done').length;
+    const K=[[`${done}/${D.rounds.length}`,'Walkdown ตรวจแล้ว',NAV],[String(c.sub),`Sub-standard\nUC ${c.uc} · UA ${c.ua}`,'C26A12'],[String(c.tag),`TPM Tag\nWhite ${c.wt} · Red ${c.rt}`,'C62828'],[String(D.dy.length),'Daily',OR]];
+    K.forEach(([v,t,col],i)=>{const x=0.4+i*1.62;s.addShape(P.ShapeType.roundRect,{x,y:1.12,w:1.5,h:1.15,fill:{color:'F3F6F9'},line:{color:'DFE5EC'},rectRadius:0.08});
+      s.addText(v,{x,y:1.15,w:1.5,h:0.55,fontFace:FT,fontSize:24,bold:true,color:col,align:'center'});s.addText(t,{x,y:1.66,w:1.5,h:0.55,fontFace:FT,fontSize:9,color:MU,align:'center',valign:'top'})});
+    s.addText('การตรวจตามแผน (Monthly Walkdown)',{x:0.4,y:2.42,w:6.4,h:0.32,fontFace:FT,fontSize:12,bold:true,color:NAV});
+    const hdr=['พื้นที่','วันที่ตรวจ','ผู้ตรวจ','สถานะ'].map(t=>({text:t,options:{bold:true,color:'FFFFFF',fill:{color:NAV}}}));
+    const rows=D.rounds.length?D.rounds.map(x=>[x.r.area.name,x.date?fmtD(x.date):'-',x.codes.join(', ')||'-',{text:x.st==='done'?'✓ ตรวจแล้ว':ST_TXT[x.st],options:{color:x.st==='done'?'1F9D55':x.st==='missed'?'D64545':'7A5A00',bold:true}}]):[['ไม่มีแผนตรวจในเดือนนี้','','','']];
+    s.addTable([hdr,...rows],{x:0.4,y:2.78,w:6.4,colW:[2.55,1.25,1.4,1.2],fontFace:FT,fontSize:9,color:INK,border:{type:'solid',pt:0.5,color:'DFE5EC'},rowH:0.27,autoPage:false});
+    const ty=2.78+0.27*(rows.length+1)+0.2;
+    s.addText('สรุปประเด็นที่พบ',{x:0.4,y:ty,w:6.4,h:0.32,fontFace:FT,fontSize:12,bold:true,color:NAV});
+    const lines=RP.text.split('\n').map(t=>t.trim()).filter(Boolean);
+    s.addText(lines.map(t=>({text:t,options:{bullet:true,breakLine:true}})),{x:0.4,y:ty+0.34,w:6.4,h:Math.max(0.6,7.05-(ty+0.34)),fontFace:FT,fontSize:10,color:INK,valign:'top',paraSpaceAfter:3,fit:'shrink'});
+    const pics=RP.sel.map(id=>D.cand.find(p=>p.id===id)).filter(Boolean);
+    const cw=2.9,ch=1.72,gx=0.13,x0=7.1,y0=1.12;
+    for(let i=0;i<pics.length;i++){const p=pics[i],col=i%2,row=Math.floor(i/2),x=x0+col*(cw+gx),y=y0+row*(ch+0.36);
+      btn.innerHTML=`<span class="spin"></span> ใส่รูป ${i+1}/${pics.length}`;const im=await imgData(p.id,p.pin);
+      s.addShape(P.ShapeType.rect,{x,y,w:cw,h:ch,fill:{color:'EEF2F6'},line:{color:'DFE5EC'}});
+      if(im){let w=cw,h=cw/im.r;if(h>ch){h=ch;w=ch*im.r}s.addImage({data:im.data,x:x+(cw-w)/2,y:y+(ch-h)/2,w,h})}
+      s.addText(p.cap,{x,y:y+ch,w:cw,h:0.3,fontFace:FT,fontSize:8.5,color:MU,align:'center'})}
+    if(!pics.length)s.addText('ไม่มีรูปในเดือนนี้',{x:x0,y:y0,w:5.93,h:1,fontFace:FT,fontSize:12,color:MU,align:'center'});
+    s.addText(`ข้อมูลจาก Safety Walkdown App · ${fmtD(new Date().toISOString())}`,{x:0.4,y:7.12,w:12.5,h:0.25,fontFace:FT,fontSize:8,color:'9AA7B4'});
+    const blob=await P.write({outputType:'blob'});
+    await downloads.save({filename:`Safety_Walkdown_LMPT2_${D.y}-${String(D.m).padStart(2,'0')}.pptx`,data:blob});toast('ดาวน์โหลดแล้ว')
+  }catch(e){console.warn(e);if(e?.code!=='declined')toast('สร้าง Slide ไม่สำเร็จ ('+(e?.code||e?.message||'error')+')',4000)}
+  finally{btn.disabled=false;btn.textContent='⬇ ดาวน์โหลด PowerPoint'}}
+
+/* ---------------- routing / render ---------------- */
+function view(){const v=(location.hash||'#today').slice(1);return ['today','month','plan','walk','findings'].includes(v)?v:'today'}
+function renderAll(soft){
+  banners();
+  const v=view();
+  document.querySelectorAll('.bnav a').forEach(a=>a.classList.toggle('on',a.dataset.v===v));
+  ['today','month','plan','walk','findings'].forEach(k=>$('#v-'+k).classList.toggle('hidden',k!==v));
+  const no=S.findings.filter(f=>f.status!=='Closed').length;const n=$('#nOpen');n.textContent=no;n.classList.toggle('hidden',!no);
+  if(v==='today')renderToday();else if(v==='month')renderMonth();else if(v==='plan')renderPlan();else if(v==='walk')renderWalk();else renderFindings();
+}
+function fillYears(){const y0=now.getFullYear();const ys=[];for(let y=Math.min(2026,y0);y<=y0+1;y++)ys.push(y);
+  $('#year').innerHTML=ys.map(y=>`<option value="${y}" ${y===S.year?'selected':''}>ปี ${y}</option>`).join('')}
+
+/* ---------------- data subscriptions ---------------- */
+function subscribe(){
+  unsub.forEach(u=>{try{u()}catch(e){}});unsub=[];
+  S.plan=null;S.planState='loading';S.walks={};S.sched={};S.month=0;S.findings=[];S.walksReady=S.findReady=false;S.stale=false;renderAll();
+  if(!db){S.planState='none';renderAll();return}
+  const timer=setTimeout(()=>{if(S.planState==='loading'||!S.findReady){S.stale=true;if(S.planState==='loading')S.planState='none';renderAll()}},10000);
+  const fail=e=>{clearTimeout(timer);S.stale=true;if(S.planState==='loading')S.planState='none';renderAll();console.warn(e)};
+  unsub.push(db.doc('config/plan-'+S.year).onSnapshot(s=>{S.plan=s.exists?s.data():null;S.planState=s.exists?'ok':(s.metadata.fromCache?'loading':'none');
+    if(!s.metadata.fromCache){S.stale=false}renderAll()},fail));
+  unsub.push(db.collection('schedule').where('year','==',S.year).onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.sched=o;renderAll()},e=>console.warn(e)));
+  unsub.push(db.doc('config/inspectors').onSnapshot(s=>{S.inspectors=s.exists?s.data():null;opBtn();if(view()==='walk')renderWalk()},e=>console.warn(e)));
+  unsub.push(db.doc('config/checklists').onSnapshot(s=>{S.checklists=s.exists?s.data():null;if(view()==='walk')renderWalk()},e=>console.warn(e)));
+  unsub.push(db.collection('walkdowns').where('year','==',S.year).onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.walks=o;S.walksReady=true;renderAll()},fail));
+  unsub.push(db.collection('findings').where('year','==',S.year).onSnapshot(s=>{S.findings=s.docs.map(d=>({...d.data(),_id:d.id})).sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
+    S.findReady=true;if(!s.metadata.fromCache){clearTimeout(timer);S.stale=false}renderAll()},fail));
+}
+
+/* ---------------- writes ---------------- */
+async function guard(fn){try{return await fn()}catch(e){console.warn(e);
+  if(e?.code==='invalid_argument'&&!S.writeChecked){S.canWrite=false;renderAll()}
+  toast(e?.code==='quota_exceeded'?'พื้นที่เก็บข้อมูลเต็ม กรุณาแจ้งผู้ดูแล':'บันทึกไม่สำเร็จ ('+(e?.code||e?.message||'error')+') ลองอีกครั้ง',4000);throw e}}
+async function ensureWalk(){const id=S.sel.id;if(S.walks[id])return;const {data}=walkDraft();
+  await guard(()=>db.doc('walkdowns/'+id).set(data));S.walks[id]=data}
+async function updWalk(patch){await guard(()=>db.doc('walkdowns/'+S.sel.id).update(patch))}
+async function savePlan(p){await guard(()=>db.doc('config/plan-'+S.year).set(p))}
+
+/* ---------------- photos ---------------- */
+async function compress(file){
+  let bmp;try{bmp=await createImageBitmap(file,{imageOrientation:'from-image'})}catch(e){
+    bmp=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=URL.createObjectURL(file)})}
+  const W=bmp.width,H=bmp.height,k=Math.min(1,1600/Math.max(W,H));const c=document.createElement('canvas');c.width=Math.round(W*k);c.height=Math.round(H*k);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  return await new Promise(ok=>c.toBlob(b=>ok(b),'image/jpeg',.82))}
+
+/* ---------------- offline outbox (IndexedDB) ---------------- */
+const OB={d:null,
+  async open(){if(this.d!==null)return this.d;try{this.d=await new Promise((ok,no)=>{const r=indexedDB.open('walkdown-outbox',1);r.onupgradeneeded=()=>r.result.createObjectStore('q',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}catch(e){this.d=false}return this.d},
+  async tx(mode,fn){const d=await this.open();if(!d)throw new Error('noidb');return new Promise((ok,no)=>{const t=d.transaction('q',mode);const r=fn(t.objectStore('q'));t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>no(t.error);t.onabort=()=>no(t.error)})},
+  put(it){return this.tx('readwrite',s=>s.put(it))},del(id){return this.tx('readwrite',s=>s.delete(id))},all(){return this.tx('readonly',s=>s.getAll())}};
+const tmo=(p,ms)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no({code:'timeout',message:'timeout'}),ms))]);
+async function refreshOutbox(){try{S.outbox=((await OB.all())||[]).filter(i=>i.owner===(S.me?.id||null))}catch(e){S.outbox=[]}}
+async function flushItem(it){
+  for(const p of it.photos){if(p.id)continue;const r=await tmo(assets.upload(p.blob),90000);p.id=r.id;try{await OB.put(it)}catch(e){}}
+  if(it.walk&&!S.walks[it.walk.id]){const s=await tmo(db.doc('walkdowns/'+it.walk.id).get(),20000);if(!s.exists)await tmo(db.doc('walkdowns/'+it.walk.id).set(it.walk.data),20000)}
+  const body={...it.body,photos:it.photos.map(p=>({id:p.id,pin:p.pin}))};
+  if(it.kind==='new')await tmo(db.doc('findings/'+it.id).set(body),20000);else await tmo(db.doc('findings/'+it.id).update(body),20000);
+}
+async function flush(){if(S.syncing||!db)return;S.syncing=true;renderAll();
+  try{await refreshOutbox();
+    for(const it of S.outbox){try{await flushItem(it);await OB.del(it.id);if(it.checkId&&it.walk)db.doc('walkdowns/'+it.walk.id).update({checks:{[it.checkId]:'ng'}}).catch(()=>{})}
+      catch(e){console.warn(e);it.err=e?.code||e?.message||'error';try{await OB.put(it)}catch(_){}
+        if(e?.code==='invalid_argument'||e?.code==='quota_exceeded')continue;break}}
+  }finally{S.syncing=false;await refreshOutbox();renderAll()}}
+const obUrls=new Map();
+function obThumb(it){const p=it.photos[0];if(!p?.blob)return '';if(!obUrls.has(it.id))obUrls.set(it.id,URL.createObjectURL(p.blob));return obUrls.get(it.id)}
+function pendCard(it){const b=it.body,u=obThumb(it),p=it.photos[0];
+  return `<div class="fcard pend"><div class="ph">${u?`<img alt="" src="${esc(u)}">${p.pin?`<span class="pin" style="left:${p.pin.x*100}%;top:${p.pin.y*100}%"></span>`:''}`:'<div class="nophoto">ไม่มีรูป</div>'}</div>
+   <div class="bd"><div class="meta"><span class="chip c-pend">⏳ รอส่ง${S.syncing?'…':''}</span><span class="chip c-${b.type==='TPM'?'tpm':'sub'}">${TYPE_TXT[b.type]}</span></div>
+   <div class="loc">📍 ${esc(b.location)}</div><div class="dt">${esc(b.detail)}</div>
+   ${it.err?`<div class="muted" style="color:var(--miss)">ส่งไม่สำเร็จ (${esc(it.err)}) — จะลองใหม่อัตโนมัติเมื่อมีสัญญาณ</div>`:'<div class="muted">บันทึกไว้ในเครื่องแล้ว จะส่งขึ้นระบบเมื่อมีสัญญาณ</div>'}
+   <div class="toolbar"><button class="btn sm" data-act="syncnow">ส่งตอนนี้</button><button class="btn sm danger" data-act="dropob" data-id="${esc(it.id)}">ทิ้งรายการ</button></div></div></div>`}
+
+/* ---------------- TPM Tag ↔ SAP Notification ---------------- */
+const tagColor=f=>f.sub==='Red Tag'?'Red':'White';
+const PLANNERS={White:[['OP1','Terminal Operation'],['SHE','Safety & Environment']],Red:[['ELC','Elec. Maintenance'],['ELE','Elec. Engineering'],['I&C','Inst. Maintenance'],['ICE','Inst. Engineering'],['INS','Plant Inspection'],['MEC','Mech. Maintenance'],['MEE','Mech. Engineering']]};
+const WORKCTR=[['M-ME2','Mechanical'],['M-EL2','Electrical'],['M-CI2','Control & Instrument']];
+const WOTYPE={White:['UAM'],Red:['UBM','UIN','UOS']};
+const PRIO=['Very High','High','Medium','Low'];
+function tSteps(f){const c=tagColor(f),t=f.tpm||{};
+  return [{k:'noti',t:`สร้าง ${c} Tag / Notification`,p:c==='Red'&&t.notiType==='ZA'?'PM':'AM',s:'IW21 · '+(t.notiType||'Z9'),done:!!t.notiNo,info:t.notiNo?`Noti ${t.notiNo}${t.planner?' · PG '+t.planner:''}${t.workCtr?' · '+t.workCtr:''}${t.priority?' · '+t.priority:''}`:''},
+    {k:'wo',t:'สร้าง Work Order',p:'PM',s:WOTYPE[c].join(' / '),done:!!t.woNo,info:t.woNo?`WO ${t.woNo} · ${t.woType||''}`:''},
+    {k:'repair',t:'ดำเนินการซ่อม',p:c==='White'?'AM':'PM',s:c==='White'?'ส่งรายละเอียดให้ PM review':'บันทึกรายละเอียดการซ่อม',done:!!f.fixedAt,info:f.fixedAt?`${fmtD(f.fixedAt)}${t.duration?' · '+t.duration+' ชม.':''}${t.workers?' · '+t.workers.split('\n').filter(Boolean).length+' คน':''}`:''},
+    {k:'woclose',t:c==='White'?'PM Review & ปิด Work Order':'แนบรายละเอียด & ปิด WO แจ้ง AM',p:'PM',s:'',done:!!t.woClosedAt,info:t.woClosedAt?fmtD(t.woClosedAt):''},
+    {k:'close',t:'ปิด Notification',p:'AM',s:'หลัง PM ปิด WO',done:f.status==='Closed',info:f.closedAt?fmtD(f.closedAt):''}]}
+function tpmPanel(f){const st=tSteps(f),cur=st.findIndex(s=>!s.done),c=tagColor(f),t=f.tpm||{};
+  return `<div class="panel" style="margin-top:12px;border-left:6px solid ${c==='Red'?'#c62828':'#9aa7b4'}">
+   <div class="sec-h"><b style="font-size:16px">${c==='Red'?'🔴 Red Tag · PM ซ่อม':'⚪ White Tag · AM ซ่อม'} — SAP Notification</b>
+   <div class="toolbar" style="margin:0"><button class="btn sm" data-act="saptext" data-id="${esc(f._id)}">📋 ข้อความสำหรับ IW21</button>${downloads?`<button class="btn sm" data-act="tagreport" data-id="${esc(f._id)}">📄 ${c} Tag Report</button>`:''}</div></div>
+   ${st.map((s,i)=>`<div class="ck"><div style="width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;flex:none;${s.done?'background:var(--done);color:#fff':i===cur?'background:var(--navy2);color:#fff':'background:#eef2f6;color:#7a8896'}">${s.done?'✓':i+1}</div>
+     <div class="q"><span class="chip ${s.p==='AM'?'c-planned':'c-tpm'}" style="margin-right:6px">${s.p} Pillar</span><b>${esc(s.t)}</b>${s.s?` <span class="muted">· ${esc(s.s)}</span>`:''}${s.info?`<div class="muted">${esc(s.info)}</div>`:''}</div>
+     ${S.canWrite&&(i===cur||(s.done&&s.k!=='close'))&&f.status!=='Closed'?`<button class="btn sm ${i===cur?'dark':''}" data-act="tstep" data-k="${s.k}" data-id="${esc(f._id)}">${s.done?'แก้ไข':'บันทึก'}</button>`:''}</div>`).join('')}
+   ${t.attached||t.approved?`<div class="muted" style="margin-top:6px">${t.attached?'✓ แนบรายงานใน IW22 แล้ว ':''}${t.approved?'· ✓ Shift supervisor approve แล้ว':''}</div>`:''}
+  </div>`}
+function sapText(f){const t=f.tpm||{};const short=(`พบเจอ ${f.location||''}`).slice(0,40);
+  const long=[`อาการ/สิ่งผิดปกติที่พบ: ${f.detail||''}`,`พื้นที่: ${areaName(f.areaId)} / จุดที่พบ: ${f.location||''}`,`TPM ${f.sub||''} No.: ${f.tagNo||'-'}`,f.equip?`Equipment: ${f.equip}`:'',`พบจาก Safety Walkdown วันที่ ${fmtD(f.createdAt)}`].filter(Boolean).join('\n');
+  return {short,long}}
+function fld(label,html){return `<label class="f">${label}</label>${html}`}
+const inp=(k,v,ph='',type='text')=>`<input class="in" data-ts="${k}" type="${type}" value="${esc(v||'')}" placeholder="${esc(ph)}">`;
+const sel=(k,v,opts)=>`<select class="in" data-ts="${k}">${opts.map(o=>{const [val,lab]=Array.isArray(o)?o:[o,o];return `<option value="${esc(val)}" ${v===val?'selected':''}>${esc(lab)}</option>`}).join('')}</select>`;
+function lsGet(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
+function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+function tagStep(id,k){const f=S.findings.find(x=>x._id===id);if(!f)return;const t=f.tpm||{},c=tagColor(f);let body='',title='';
+  if(k==='noti'){title=`ขั้นที่ 1 · สร้าง ${c} Tag / Notification (IW21)`;
+    body=`<div class="row"><div>${fld('Notification type',sel('notiType',t.notiType||'Z9',c==='Red'?[['Z9','Z9 · AM แจ้ง PM'],['ZA','ZA · PM พบระหว่าง PM']]:[['Z9','Z9 · AM แจ้ง PM']]))}</div><div>${fld('Notification No. *',inp('notiNo',t.notiNo,'เช่น 90131005390'))}</div></div>
+     <div class="row"><div>${fld('Functional loc.',inp('funcLoc',t.funcLoc,'เช่น 0230-1000-FRHDT'))}</div><div>${fld('Equipment No. (SAP)',inp('equipNo',t.equipNo,'เช่น 1146787'))}</div></div>
+     <div class="row"><div>${fld('Planner group',`<input class="in" data-ts="planner" list="plList" value="${esc(t.planner||'')}" placeholder="${c==='White'?'เช่น OP1 / SHE':'เช่น MEC / ELC / I&C'}"><datalist id="plList">${PLANNERS[c].map(([a,b])=>`<option value="${esc(a)}">${esc(b)}</option>`).join('')}</datalist>`)}</div>
+      <div>${fld('Main WorkCtr',sel('workCtr',t.workCtr||'',[['','— เลือก —'],...WORKCTR.map(([a,b])=>[a,a+' · '+b])]))}</div></div>
+     <div class="row"><div>${fld('Requester (รหัสพนักงาน)',inp('requester',t.requester||lsGet('wd.req'),'เช่น 13530012'))}</div><div>${fld('Approver (รหัสพนักงาน)',inp('approver',t.approver||lsGet('wd.appr'),'เช่น 13530007'))}</div></div>
+     ${fld('Priority',c==='White'?`<input class="in" value="Low (White Tag)" disabled>`:sel('priority',t.priority||'',[['','— ตาม RAM —'],...PRIO]))}
+     ${fld('กำหนดแล้วเสร็จ (Required End)',inp('due',f.due,'','date'))}<div class="muted">${c==='White'?'White Tag: กำหนดกันเองภายในหน่วยงาน':'Red Tag: ใส่เบื้องต้นตาม RAM แล้วหารือในประชุมวันศุกร์เพื่อกำหนด target date'}</div>
+     <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-ts="attached" ${t.attached?'checked':''} style="width:22px;height:22px"> แนบรูป/รายงานใน IW22 แล้ว</label>
+     <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-ts="approved" ${t.approved?'checked':''} style="width:22px;height:22px"> Shift supervisor approve notification แล้ว</label>`}
+  else if(k==='wo'){title='ขั้นที่ 2 · PM สร้าง Work Order';
+    body=`<div class="row"><div>${fld('Work Order No. *',inp('woNo',t.woNo,'เช่น 4001234567'))}</div><div>${fld('Maintenance activity type',sel('woType',t.woType||WOTYPE[c][0],WOTYPE[c].map(x=>[x,{UAM:'UAM · Autonomous Maint.',UBM:'UBM · Breakdown Maint.',UIN:'UIN · Inspection Maint.',UOS:'UOS · Other Service Maint.'}[x]])))}</div></div>`}
+  else if(k==='repair'){title=`ขั้นที่ 3 · ${c==='White'?'AM':'PM'} ดำเนินการซ่อม`;
+    body=`${fld('Inspection and problem solving (รายละเอียดการซ่อม) *',`<textarea class="in" data-ts="closeNote">${esc(f.closeNote||'')}</textarea>`)}
+     <div class="row"><div>${fld('Worker (1 บรรทัด / 1 คน)',`<textarea class="in" data-ts="workers" style="min-height:70px">${esc(t.workers||'')}</textarea>`)}</div><div>${fld('Duration (ชั่วโมง)',inp('duration',t.duration,'เช่น 2','number'))}</div></div>
+     ${assets?fld('รูปหลังซ่อม (AFTER)',`<label class="btn">📷 แนบรูป<input type="file" accept="image/*" data-ts="photo" hidden></label> <span class="muted" data-ts-n>${f.closePhoto?'มีรูปแล้ว (แนบใหม่เพื่อแทนที่)':''}</span>`):''}`}
+  else if(k==='woclose'){title=c==='White'?'ขั้นที่ 4 · PM Review รายละเอียด & ปิด Work Order':'ขั้นที่ 4 · PM แนบรายละเอียด & ปิด WO (แจ้ง AM)';
+    body=`${fld('วันที่ปิด Work Order *',inp('woClosedAt',(t.woClosedAt||today()).slice(0,10),'','date'))}${fld('หมายเหตุ',inp('woNote',t.woNote,''))}`}
+  else if(k==='close'){title='ขั้นที่ 5 · AM ปิด Notification';
+    body=`${!t.woClosedAt?'<div class="banner">ยังไม่ได้บันทึกว่า PM ปิด Work Order — ลำดับที่ถูกต้องคือ รายละเอียดซ่อม → PM ปิด WO → AM ปิด Notification</div>':''}
+     <p>ยืนยันปิด Notification <b>${esc(t.notiNo||'-')}</b> ใน SAP แล้ว และปิดข้อพบนี้?</p>`}
+  const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal" style="max-width:640px"><h3>${esc(title)}</h3><div class="muted">📍 ${esc(f.location)} ${f.tagNo?'· Tag '+esc(f.tagNo):''}</div>${body}
+   <div class="mfoot"><button class="btn" data-tx="x">ยกเลิก</button><button class="btn ok" data-tx="ok">${k==='close'?'ปิด Notification':'บันทึก'}</button></div></div>`;
+  m.addEventListener('change',e=>{if(e.target.dataset.ts==='photo')m.querySelector('[data-ts-n]').textContent=e.target.files[0]?.name||''});
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-tx]');if(!b)return;if(b.dataset.tx==='x')return m.remove();
+    const v=n=>{const el=m.querySelector(`[data-ts="${n}"]`);return el?(el.type==='checkbox'?el.checked:el.value.trim()):undefined};
+    const now=new Date().toISOString(),me=S.me?.id||null;let patch={};
+    if(k==='noti'){if(!v('notiNo'))return toast('กรุณาใส่ Notification No.');
+      patch={tpm:{notiType:v('notiType'),notiNo:v('notiNo'),funcLoc:v('funcLoc'),equipNo:v('equipNo'),planner:v('planner'),workCtr:v('workCtr'),requester:v('requester'),approver:v('approver'),
+        priority:c==='White'?'Low':v('priority'),attached:v('attached'),approved:v('approved'),notiAt:t.notiAt||now,notiBy:t.notiBy||me},due:v('due')};
+      lsSet('wd.req',v('requester'));lsSet('wd.appr',v('approver'))}
+    else if(k==='wo'){if(!v('woNo'))return toast('กรุณาใส่ Work Order No.');patch={tpm:{woNo:v('woNo'),woType:v('woType'),woAt:t.woAt||now,woBy:t.woBy||me}};if(f.status==='Open')Object.assign(patch,{status:'InProgress',startedAt:now,startedBy:me})}
+    else if(k==='repair'){if(!v('closeNote'))return toast('กรุณาใส่รายละเอียดการซ่อม');let ph=f.closePhoto||null;const file=m.querySelector('[data-ts=photo]')?.files?.[0];
+      if(file){b.disabled=true;b.innerHTML='<span class="spin"></span> อัปโหลดรูป';try{ph=(await tmo(assets.upload(await compress(file)),90000)).id}catch(err){b.disabled=false;b.textContent='บันทึก';return toast('อัปโหลดรูปไม่สำเร็จ ลองใหม่เมื่อมีสัญญาณ',4000)}}
+      patch={closeNote:v('closeNote'),closePhoto:ph,tpm:{workers:v('workers'),duration:v('duration')},fixedAt:f.fixedAt||now,fixedBy:f.fixedBy||me};if(f.status!=='Closed')patch.status='Verify'}
+    else if(k==='woclose'){if(!v('woClosedAt'))return toast('กรุณาใส่วันที่ปิด WO');patch={tpm:{woClosedAt:v('woClosedAt'),woNote:v('woNote'),woClosedBy:me}}}
+    else if(k==='close'){patch={status:'Closed',closedAt:now,closedBy:me}}
+    b.disabled=true;try{await setStatus(id,patch,'บันทึกแล้ว',EVN[k]);m.remove()}catch(err){b.disabled=false}});
+  document.body.appendChild(m)}
+function sapTextBox(id){const f=S.findings.find(x=>x._id===id);if(!f)return;const {short,long}=sapText(f);
+  const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal" style="max-width:640px"><h3>ข้อความสำหรับ IW21</h3><p class="muted">คัดลอกไปวางในช่อง Description และ Long text ของ SAP</p>
+   ${fld('Description (ไม่เกิน 40 ตัวอักษร)',`<input class="in" value="${esc(short)}" readonly data-cp>`)}<div style="margin-top:6px"><button class="btn sm" data-cpb="0">คัดลอก Description</button></div>
+   ${fld('Long text',`<textarea class="in" style="min-height:150px" readonly data-cp>${esc(long)}</textarea>`)}<div style="margin-top:6px"><button class="btn sm" data-cpb="1">คัดลอก Long text</button></div>
+   <div class="mfoot"><button class="btn" data-cpx>ปิด</button></div></div>`;
+  m.addEventListener('click',async e=>{if(e.target.closest('[data-cpx]'))return m.remove();const b=e.target.closest('[data-cpb]');if(!b)return;
+    const el=m.querySelectorAll('[data-cp]')[+b.dataset.cpb];try{await navigator.clipboard.writeText(el.value);toast('คัดลอกแล้ว')}catch(err){el.focus();el.select();toast('กดค้างเพื่อคัดลอก')}});
+  document.body.appendChild(m)}
+
+/* ---- White / Red Tag Report image (A4, named by Notification No.) ---- */
+function loadImg(src){return new Promise(ok=>{if(!src||src.startsWith('data:image/gif'))return ok(null);const i=new Image();if(/^https?:/.test(src))i.crossOrigin='anonymous';i.onload=()=>ok(i);i.onerror=()=>ok(null);i.src=src})}
+function wrap(x,text,X,Y,W,lh,maxL=99){const out=[];String(text||'').split('\n').forEach(par=>{let line='';for(const ch of [...par]){const t=line+ch;if(x.measureText(t).width>W&&line){out.push(line);line=ch}else line=t}out.push(line)});
+  out.slice(0,maxL).forEach((l,i)=>x.fillText(l,X,Y+i*lh));return Y+Math.min(out.length,maxL)*lh}
+async function tagReport(id){const f=S.findings.find(x=>x._id===id);if(!f)return;const t=f.tpm||{},isS=f.type!=='TPM',c=isS?'Sub':tagColor(f);
+  toast('กำลังสร้างรายงาน…');
+  try{await document.fonts.load('600 24px "IBM Plex Sans Thai"');await document.fonts.load('400 24px "IBM Plex Sans Thai"')}catch(e){}
+  const W=1240,H=1754,cv=document.createElement('canvas');cv.width=W;cv.height=H;const x=cv.getContext('2d');
+  const FF='"IBM Plex Sans Thai",sans-serif';x.fillStyle='#fff';x.fillRect(0,0,W,H);x.strokeStyle='#333';x.lineWidth=2;
+  const M=60;x.strokeRect(M,M,W-2*M,H-2*M);
+  // header
+  const hy=M,hh=180,c1=M+230,c2=W-M-330;x.strokeRect(M,hy,W-2*M,hh);x.beginPath();x.moveTo(c1,hy);x.lineTo(c1,hy+hh);x.moveTo(c2,hy);x.lineTo(c2,hy+hh);x.stroke();
+  x.fillStyle='#13315c';x.font=`700 34px ${FF}`;x.textAlign='center';x.fillText('PE LNG',(M+c1)/2,hy+85);x.font=`600 22px ${FF}`;x.fillText('Co., Ltd.',(M+c1)/2,hy+118);
+  x.fillStyle='#222';x.font=`700 34px ${FF}`;x.fillText(isS?'SAFETY WALKDOWN REPORT':'MAINTENANCE REPORT',(c1+c2)/2,hy+80);x.font=`600 26px ${FF}`;x.fillStyle=c==='Red'?'#c62828':isS?'#a04f00':'#444';x.fillText(isS?`(SUB-STANDARD · ${(f.sub||'').toUpperCase()})`:`(${c.toUpperCase()} TAG REPORT)`,(c1+c2)/2,hy+120);
+  x.textAlign='left';x.fillStyle='#222';const rows=isS?[['REF / SAP NO:',f.sapNo||f.tagNo||''],['AREA:',areaName(f.areaId)],['FOUND DATE:',fmtD(f.createdAt)],[f.closedAt?'CLOSED DATE:':'FIXED DATE:',f.closedAt?fmtD(f.closedAt):(f.fixedAt?fmtD(f.fixedAt):'')]]:[['NOTIFICATION NO:',t.notiNo||''],['EQUIP.:',t.equipNo||f.equip||''],['TAG NO:',f.tagNo||''],['WORKING DATE:',f.fixedAt?fmtD(f.fixedAt):'']];
+  rows.forEach(([a,b],i)=>{const y=hy+i*hh/4;if(i){x.beginPath();x.moveTo(c2,y);x.lineTo(W-M,y);x.stroke()}x.fillStyle='#222';x.font=`600 18px ${FF}`;x.fillText(a,c2+12,y+29);const w=x.measureText(a).width;x.font=`400 20px ${FF}`;x.fillText(b,c2+20+w,y+29)});
+  let y=hy+hh+50;const L=M+30,TW=W-2*M-60;
+  const head=s=>{x.font=`700 24px ${FF}`;x.fillStyle='#111';x.fillText(s,L,y);const w=x.measureText(s).width;x.fillRect(L,y+5,w,2);y+=40};
+  head('Topic:');x.font=`400 23px ${FF}`;y=wrap(x,`${f.location||''}${f.equip?' ('+f.equip+')':''}`,L+20,y,TW-20,32,2)+12;
+  head('Description problem:');x.font=`400 23px ${FF}`;y=wrap(x,f.detail,L+20,y,TW-20,32,4)+12;
+  head('Picture');const bw=(TW)/2,bh=520;x.strokeRect(L,y,TW,bh+46);x.beginPath();x.moveTo(L+bw,y);x.lineTo(L+bw,y+bh+46);x.stroke();
+  const p=(f.photos||[])[0];const [bi,ai]=await Promise.all([loadImg(p?blobUrl(p.id):null),loadImg(f.closePhoto?blobUrl(f.closePhoto):null)]);
+  const fit=(img,X,Y,w,h,pin)=>{if(!img)return;const k=Math.min(w/img.width,h/img.height),dw=img.width*k,dh=img.height*k,dx=X+(w-dw)/2,dy=Y+(h-dh)/2;x.drawImage(img,dx,dy,dw,dh);
+    if(pin){x.strokeStyle='#ff2d2d';x.lineWidth=6;x.beginPath();x.arc(dx+pin.x*dw,dy+pin.y*dh,30,0,Math.PI*2);x.stroke();x.strokeStyle='#333';x.lineWidth=2}};
+  fit(bi,L+8,y+8,bw-16,bh-16,p?.pin);fit(ai,L+bw+8,y+8,bw-16,bh-16,null);
+  x.fillStyle='#2f4f8f';x.fillRect(L,y+bh,TW,46);x.fillStyle='#fff';x.font=`600 20px ${FF}`;x.textAlign='center';x.fillText('BEFORE',L+bw/2,y+bh+31);x.fillText('AFTER',L+bw*1.5,y+bh+31);x.textAlign='left';
+  y+=bh+46+50;
+  head('Inspection and problem solving:');x.font=`400 23px ${FF}`;y=wrap(x,f.closeNote||'',L+20,y,TW-20,32,6)+16;
+  if(isS){head('Responsible / Due:');x.font=`400 23px ${FF}`;y=wrap(x,`${[...(f.assigneeIds||[]).map(pname),f.resp].filter(Boolean).join(' · ')||'-'}   กำหนด: ${f.due?fmtD(f.due):'-'}`,L+20,y,TW-20,32,2)+12;
+    head('Found by / Verified by:');x.font=`400 23px ${FF}`;x.fillText(`${who(f.createdCode,f.createdBy)}${f.closedAt?' / '+who(f.closedCode,f.closedBy):''}`,L+20,y)}
+  else{head('Worker:');x.font=`400 23px ${FF}`;const ws=(t.workers||'').split('\n').filter(Boolean);(ws.length?ws:['']).slice(0,5).forEach((w,i)=>{x.fillText(`${i+1}. ${w}`,L+20,y);y+=32});y+=12;
+  head('Duration:');x.font=`400 23px ${FF}`;x.fillText(t.duration?`${t.duration} ชั่วโมง`:'',L+20,y)}
+  x.font=`400 16px ${FF}`;x.fillStyle='#888';x.fillText(`สร้างจาก Safety Walkdown LMPT2 · ${areaName(f.areaId)} · ${fmtD(new Date().toISOString())}`,L,H-M-20);
+  const blob=await new Promise(ok=>cv.toBlob(ok,'image/jpeg',.9));
+  try{await downloads.save({filename:isS?`SUB_${f.areaId}_${(f.createdAt||'').slice(0,10)}_${f.sapNo||f.tagNo||f._id.slice(0,6)}.jpg`:`${t.notiNo||('Tag_'+(f.tagNo||f._id))}.jpg`,data:blob})}catch(e){if(e?.code!=='declined')toast('ดาวน์โหลดไม่สำเร็จ')}}
+
+/* ---------------- people picker (shared) ---------------- */
+function pickBox(key,ph){return `<div class="dd" style="margin-top:8px"><input class="in" data-pickq="${key}" placeholder="${esc(ph)}" autocomplete="off"><div class="ddl hidden" data-pickl="${key}"></div></div>`}
+async function showHits(key,q){const l=document.querySelector(`[data-pickl="${key}"]`);if(!l||!user)return;const hits0=await user.search(q||'');
+  const have=new Set(key==='walk'?(selWalkDoc()?.inspectorIds||[]):(F?.asg||[]));const hits=hits0.filter(h=>!have.has(h.id));
+  hits.forEach(h=>S.prof[h.id]=h);
+  l.innerHTML=hits.length?hits.map(h=>`<button data-pick="${key}" data-id="${esc(h.id)}"><img alt="" src="${esc(h.avatarUrl)}"><span>${esc(h.name)}</span></button>`).join(''):`<div class="muted" style="padding:10px 12px">ไม่พบรายชื่อ — ${key==='walk'?'พิมพ์ชื่อในช่อง “ผู้ร่วมตรวจอื่นๆ” แทนได้':'ใส่ชื่อหน่วยงานในช่องผู้รับผิดชอบแทนได้'}</div>`;
+  l.classList.remove('hidden')}
+function asgChips(){return (F.asg||[]).map(id=>`<span class="pchip"><img alt="" src="${esc(S.prof[id]?.avatarUrl||'')}">${esc(pname(id))}<button data-act="rmasg" data-id="${esc(id)}" aria-label="ลบ">×</button></span>`).join('')||'<span class="muted">ยังไม่ได้มอบหมาย</span>'}
+
+/* ---------------- finding form ---------------- */
+let F=null;
+function openForm(f,preset){
+  F=f?{id:f._id,type:f.type,sub:f.sub||'',tagNo:f.tagNo||'',location:f.location||'',equip:f.equip||'',detail:f.detail||'',sev:f.sev||'Medium',resp:f.resp||'',due:f.due||'',sapNo:f.sapNo||'',tpm:{...(f.tpm||{})},asg:[...(f.assigneeIds||[])],checkId:f.checkId||null,
+      walkId:f.walkId,areaId:f.areaId,daily:isDaily(f),photos:(f.photos||[]).map(p=>({id:p.id,src:blobUrl(p.id),pin:p.pin||null}))}
+    :{id:null,daily:!!preset?.daily,areaId:'',type:'',sub:'',tagNo:'',location:preset?.location||'',equip:'',detail:'',sev:'Medium',resp:'',due:'',sapNo:'',tpm:{},asg:[],checkId:preset?.checkId||null,photos:[]};
+  const a=F.daily?null:areaById(f?f.areaId:S.sel?.areaId);
+  $('#modal').innerHTML=`<div class="mask"><div class="modal" role="dialog" aria-modal="true">
+   <h3>${F.id?'แก้ไขข้อพบ':F.daily?'⚡ บันทึก Daily':'บันทึกข้อพบ'}</h3><div class="muted">${F.daily?'การตรวจ Daily · พบระหว่างปฏิบัติงาน':`Monthly Walkdown · ${esc(a?.name||'')}`}${F.checkId?' · จาก Checklist':''}</div>
+   <div class="wzbar">${['พบอะไร','ถ่ายรูป / วงจุด','รายละเอียด'].map((t,i)=>`<button data-wz="${i+1}"><i></i>${i+1}. ${t}</button>`).join('')}</div>
+   <div data-step="1"><div class="wzh">พบอะไร?</div><div class="fk">
+     ${FK.map(k=>`<button type="button" data-fk="${k.t}|${k.s}" class="${F.type===k.t&&F.sub===k.s?'on':''}"><span class="ic" style="background:${k.bg}">${k.i}</span><span><b>${k.n}</b><span>${k.d}</span></span></button>`).join('')}</div></div>
+   <div data-step="2" hidden><div class="wzh">ถ่ายรูป แล้วแตะบนรูปเพื่อวงจุดที่พบ</div>
+     <div class="photos" id="fPhotos"></div>
+     ${assets?`<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-top:10px"><label class="camb"><i>📷</i>ถ่ายรูป<input type="file" accept="image/*" capture="environment" id="fCam" hidden></label><label class="camb" style="font-size:15px"><i>🖼</i>จากคลังภาพ<input type="file" accept="image/*" multiple id="fGal" hidden></label></div>`:'<p class="muted">ไม่สามารถแนบรูปได้ในมุมมองนี้</p>'}</div>
+   <div data-step="3" hidden><div class="wzh">รายละเอียด</div>
+     ${F.daily?`<label class="f">พื้นที่ (ถ้ามี)</label><div class="codes" id="fArea">${[...areas().map(x=>[x.id,shortOf(x),x.name]),['','อื่นๆ / ไม่ระบุ','']].map(([id,sh,nm])=>`<button type="button" class="cchip ${F.areaId===id?'on':''}" data-fa="${esc(id)}" title="${esc(nm)}" style="font-size:15px;min-width:70px">${esc(sh)}</button>`).join('')}</div>`:''}
+     <label class="f">จุดที่พบ / ตำแหน่ง *</label><input class="in" id="fLoc" value="${esc(F.location)}" placeholder="เช่น Unloading Arm #2 ฐานด้านทิศเหนือ">
+     <label class="f">พบอะไร / ควรแก้อย่างไร *</label><textarea class="in" id="fDet" placeholder="เช่น น้ำมันซึมที่ข้อต่อ hose ควรเปลี่ยน O-ring">${esc(F.detail)}</textarea>
+     <label class="f">ความรุนแรง</label><div class="seg" id="fSev">${['Low','Medium','High'].map(s=>`<button type="button" data-v="${s}" class="${F.sev===s?'on':''}">${SEV[s]}</button>`).join('')}</div>
+     <details class="more" ${F.id?'open':''}><summary>ข้อมูลเพิ่มเติม (ไม่บังคับ) — Tag No., ผู้รับผิดชอบ, กำหนดแก้, SAP</summary>
+       <div id="fSubBox"></div>
+       <label class="f">Equipment / Tag อุปกรณ์</label><input class="in" id="fEq" value="${esc(F.equip)}" placeholder="เช่น ULA-202">
+       <label class="f">มอบหมายผู้รับผิดชอบ (เลือกรายชื่อ)</label><div class="peop" id="fAsgC">${asgChips()}</div>${user?pickBox('asg','ค้นหาชื่อเพื่อมอบหมาย…'):''}
+       <div class="row"><div><label class="f">หน่วยงานผู้รับผิดชอบ</label><input class="in" id="fResp" value="${esc(F.resp)}" placeholder="เช่น MM, Marine, Contractor"></div>
+       <div><label class="f">กำหนดแก้ไข</label><input type="date" class="in" id="fDue" value="${esc(F.due)}"></div></div>
+       <div id="fSapBox"></div></details></div>
+   <div class="mfoot"><button class="btn" id="wzBack">ยกเลิก</button><button class="btn pri" id="fSave" style="min-width:160px">ถัดไป ›</button></div>
+  </div></div>`;
+  drawSub();drawPhotos();resolve(F.asg);wzGo(F.id?3:1);
+}
+const FK=[{t:'TPM',s:'White Tag',n:'White Tag',d:'AM ซ่อมได้เอง',i:'🏷️',bg:'#eef2f6'},{t:'TPM',s:'Red Tag',n:'Red Tag',d:'ต้องให้ PM ซ่อม',i:'🏷️',bg:'#fde3e3'},
+  {t:'SUB',s:'Unsafe Condition',n:'Unsafe Condition',d:'สภาพไม่ปลอดภัย',i:'⚠️',bg:'#fff0e0'},{t:'SUB',s:'Unsafe Act',n:'Unsafe Act',d:'การกระทำไม่ปลอดภัย',i:'🚶',bg:'#fff0e0'}];
+function wzGo(n){if(!F)return;const ch=F.step!==n;F.step=n;document.querySelectorAll('#modal [data-step]').forEach(e=>e.hidden=+e.dataset.step!==n);
+  document.querySelectorAll('#modal [data-wz]').forEach(b=>{const k=+b.dataset.wz;b.classList.toggle('on',k===n);b.classList.toggle('past',k<n)});
+  $('#wzBack').textContent=n===1?'ยกเลิก':'‹ ย้อนกลับ';const sv=$('#fSave');sv.textContent=n===3?'✓ บันทึกข้อพบ':n===2&&!F.photos.length?'ข้าม (ไม่มีรูป) ›':'ถัดไป ›';
+  if(ch)$('#modal .mask').scrollTop=0}
+function wzNext(){if(F.step===1&&!F.type)return toast('เลือกประเภทที่พบก่อน');wzGo(F.step+1);if(F.step===3)setTimeout(()=>{const l=$('#fLoc');if(l&&!l.value)l.focus()},50)}
+
+function readSap(){const g=i=>{const e=document.getElementById(i);return e?e.value.trim():null};
+  if(g('fSap')!==null)F.sapNo=g('fSap');if(g('tNoti')!==null){F.tpm={...(F.tpm||{}),notiNo:g('tNoti'),funcLoc:g('tFl'),equipNo:g('tEq')}}}
+function drawSap(){const b=$('#fSapBox');if(!b)return;readSap();
+  if(F.type==='TPM'){const t=F.tpm||{};b.innerHTML=`<div class="panel" style="margin-top:14px;background:#f7f9fb"><b>ข้อมูล SAP</b> <span class="muted">· ใส่ภายหลังได้ (รายละเอียด WO / ปิดงาน บันทึกในหน้าข้อพบ)</span>
+     <div class="muted" style="margin-top:4px">${F.sub==='Red Tag'?'AM ซ่อมไม่ได้ → Red Tag (Z9) · PM เป็นผู้ซ่อม':'AM ซ่อมได้เอง → White Tag (Z9) · PM สร้าง WO ประเภท UAM'}</div>
+     <div class="row"><div><label class="f">Notification No.</label><input class="in" id="tNoti" value="${esc(t.notiNo||'')}" placeholder="เช่น 90131005390" inputmode="numeric"></div>
+     <div><label class="f">Equipment No. (SAP)</label><input class="in" id="tEq" value="${esc(t.equipNo||'')}" placeholder="เช่น 1146787" inputmode="numeric"></div></div>
+     <label class="f">Functional loc.</label><input class="in" id="tFl" value="${esc(t.funcLoc||'')}" placeholder="เช่น 0230-1000-FRHDT"></div>`}
+  else b.innerHTML=F.type?`<label class="f">SAP Notification / Work Order No.</label><input class="in" id="fSap" value="${esc(F.sapNo||'')}" placeholder="ใส่ภายหลังได้" inputmode="numeric">`:''}
+function drawSub(){drawSap();const b=$('#fSubBox');if(!F.type){b.innerHTML='';return}
+  b.innerHTML=`<div><div><label class="f">${F.type==='TPM'?'เลข TPM Tag':'เลขอ้างอิง (ถ้ามี)'}</label><input class="in" id="fTag" value="${esc(F.tagNo)}" placeholder="${F.type==='TPM'?'เช่น T2-0123':''}"></div></div>`}
+function drawPhotos(){const b=$('#fPhotos');
+  b.innerHTML=F.photos.map((p,i)=>`<div class="pbox"><div class="pinwrap" data-pi="${i}"><img alt="" src="${esc(p.src)}" draggable="false">${p.pin?`<span class="pin" style="left:${p.pin.x*100}%;top:${p.pin.y*100}%"></span>`:''}</div>
+    <button class="x" data-rmp="${i}" aria-label="ลบรูป">×</button><div class="hint">${p.pin?'✓ ระบุจุดแล้ว (แตะใหม่เพื่อย้าย)':'👆 แตะบนรูปเพื่อวงจุดที่พบ'}</div></div>`).join('');if(F.step)wzGo(F.step)}
+async function addFiles(files){for(const f of files){if(F.photos.length>=4){toast('แนบได้สูงสุด 4 รูปต่อข้อพบ');break}
+  try{const b=await compress(f);F.photos.push({blob:b,src:URL.createObjectURL(b),pin:null})}catch(e){toast('เปิดรูปไม่ได้')}}drawPhotos()}
+function walkDraft(){const id=S.sel.id;
+  const d={areaId:S.sel.areaId,year:S.year,planned:!!S.sel.planned,status:'progress',date:today(),inspCodes:[],inspectorIds:S.me?.id?[S.me.id]:[],others:'',note:'',checks:{},createdBy:S.me?.id||null,createdAt:new Date().toISOString()};
+  if(S.sel.planned){d.m=S.sel.m;d.weeks=S.sel.weeks}addCodes(d);d.inspCodes=[...new Set([...(S.sched[id]?.inspCodes||[]),...(S.op?[S.op]:[])])];return {id,data:d}}
+async function saveForm(){
+  F.location=$('#fLoc').value.trim();F.detail=$('#fDet').value.trim();F.equip=$('#fEq').value.trim();F.resp=$('#fResp').value.trim();F.due=$('#fDue').value;readSap();
+  if($('#fTag'))F.tagNo=$('#fTag').value.trim();
+  if(!F.type)return toast('กรุณาเลือกประเภท Sub-standard หรือ TPM Tag');
+  if(!F.id&&!S.op&&insCodes().length)return pickOp(()=>saveForm());
+  if(!F.location)return toast('กรุณาระบุจุดที่พบ');
+  if(!F.detail)return toast('กรุณาใส่รายละเอียดข้อพบ');
+  if(F.step!==3)wzGo(3);const btn=$('#fSave');btn.disabled=true;btn.innerHTML='<span class="spin"></span> กำลังบันทึก';
+  const body={type:F.type,sub:F.sub,tagNo:F.tagNo,location:F.location,equip:F.equip,detail:F.detail,sev:F.sev,resp:F.resp,due:F.due,sapNo:F.type==='TPM'?'':F.sapNo,assigneeIds:F.asg,updatedAt:new Date().toISOString()};
+  if(F.type==='TPM'){const t=F.tpm||{};body.tpm={notiNo:t.notiNo||'',funcLoc:t.funcLoc||'',equipNo:t.equipNo||''};if(t.notiNo&&!t.notiType)body.tpm.notiType='Z9';if(F.sub==='White Tag')body.tpm.priority='Low'}
+  let it;
+  if(F.id&&F.daily)body.areaId=F.areaId||'';
+  if(F.id){const o=S.findings.find(x=>x._id===F.id);body.history=[...(o?.history||[]),hEntry('แก้ไขข้อมูลข้อพบ')]}else body.history=[hEntry('บันทึกข้อพบ',`${F.sub||TYPE_TXT[F.type]} · ${SEV[F.sev]||''}`)];
+  if(F.id){it={id:F.id,kind:'edit',owner:S.me?.id||null,body,photos:F.photos.map(p=>({id:p.id||null,blob:p.blob||null,pin:p.pin}))}}
+  else if(F.daily){const td=today(),wid='daily_'+td;
+    Object.assign(body,{source:'daily',fdate:td,walkId:wid,areaId:F.areaId||'',year:+td.slice(0,4),m:+td.slice(5,7),status:'Open',createdBy:S.me?.id||null,createdCode:S.op||null,createdAt:new Date().toISOString()});
+    const wd=S.walks[wid]?null:addCodes({kind:'daily',planned:false,year:+td.slice(0,4),date:td,status:'daily',areaId:'',createdBy:S.me?.id||null,createdAt:new Date().toISOString()});
+    it={id:db.collection('findings').doc().id,kind:'new',owner:S.me?.id||null,walk:wd?{id:wid,data:wd}:null,body,photos:F.photos.map(p=>({id:p.id||null,blob:p.blob||null,pin:p.pin}))}}
+  else{const wd=S.walks[S.sel.id]?null:walkDraft();const w=S.walks[S.sel.id]||wd.data;
+    Object.assign(body,{source:'monthly',walkId:S.sel.id,areaId:S.sel.areaId,year:S.year,m:w.m||slotOf(new Date()).m,status:'Open',checkId:F.checkId||null,createdBy:S.me?.id||null,createdCode:S.op||null,createdAt:new Date().toISOString()});
+    it={id:db.collection('findings').doc().id,kind:'new',owner:S.me?.id||null,walk:{id:S.sel.id,data:wd?wd.data:null},checkId:F.checkId||null,body,photos:F.photos.map(p=>({id:p.id||null,blob:p.blob||null,pin:p.pin}))};
+    if(!wd)it.walk=null}
+  let queued=false;try{await OB.put(it);queued=true}catch(e){}
+  if(queued){closeModal();await refreshOutbox();renderAll();toast(navigator.onLine===false?'บันทึกไว้ในเครื่องแล้ว จะส่งเมื่อมีสัญญาณ':'บันทึกแล้ว กำลังส่งขึ้นระบบ…');flush();return}
+  try{await flushItem(it);if(it.checkId&&it.walk)db.doc('walkdowns/'+it.walk.id).update({checks:{[it.checkId]:'ng'}}).catch(()=>{});closeModal();toast('บันทึกข้อพบแล้ว')}
+  catch(e){console.warn(e);toast('บันทึกไม่สำเร็จ ตรวจสอบสัญญาณแล้วกดบันทึกอีกครั้ง',4500);btn.disabled=false;btn.textContent='✓ บันทึกข้อพบ'}
+}
+function closeModal(){$('#modal').innerHTML='';F=null;RP=null}
+
+/* ---------------- finding detail + close-out workflow ---------------- */
+function canVerify(f){if(S.op&&f.fixedCode&&S.op===f.fixedCode&&!S.canEdit)return false;if(S.canEdit)return true;const me=S.me?.id;if(!me||f.fixedBy===me)return false;
+  return f.createdBy===me||(S.walks[f.walkId]?.inspectorIds||[]).includes(me)}
+function viewFinding(id){const f=S.findings.find(x=>x._id===id);if(!f)return;
+  const mine=S.me?.id&&f.createdBy===S.me.id,canMod=S.canWrite,si=Math.max(0,FLOW.indexOf(f.status));
+  const asg=f.assigneeIds||[];
+  const T=f.tpm||{};const log=[[f.createdAt,who(f.createdCode,f.createdBy),'บันทึกข้อพบ'],[f.startedAt,who(f.startedCode,f.startedBy),'เริ่มแก้ไข'],[f.rejectedAt,who(f.rejectedCode,f.rejectedBy),'ตรวจไม่ผ่าน ส่งกลับแก้ไข'+(f.rejectNote?': '+f.rejectNote:'')],[f.fixedAt,who(f.fixedCode,f.fixedBy),f.type==='TPM'?'บันทึกรายละเอียดการซ่อม':'แจ้งแก้ไขเสร็จ'],[T.notiAt,who(T.notiCode,T.notiBy),'บันทึก Notification '+(T.notiNo||'')],[T.woAt,who(T.woCode,T.woBy),'บันทึก Work Order '+(T.woNo||'')],[T.woClosedAt,who(T.woClosedCode,T.woClosedBy),'PM ปิด Work Order'],[f.closedAt,who(f.closedCode,f.closedBy),'ยืนยันปิดข้อพบ']]
+    .filter(x=>x[0]).sort((a,b)=>a[0].localeCompare(b[0]));
+  let act='';const isT=f.type==='TPM';
+  if(canMod&&isT&&f.status==='Closed'&&S.canEdit)act+=`<button class="btn" data-act="reopenf" data-id="${esc(id)}">เปิดอีกครั้ง</button>`;
+  if(canMod&&!isT){
+    if(f.status==='Open')act+=`<button class="btn" data-act="startfix" data-id="${esc(id)}">เริ่มแก้ไข</button>`;
+    if(f.status==='Open'||f.status==='InProgress')act+=`<button class="btn ok" data-act="fixf" data-id="${esc(id)}">แจ้งแก้ไขเสร็จ</button>`;
+    if(f.status==='Verify'){if(canVerify(f))act+=`<button class="btn danger" data-act="rejectf" data-id="${esc(id)}">ไม่ผ่าน · ส่งกลับ</button><button class="btn ok" data-act="verifyf" data-id="${esc(id)}">✓ ยืนยันปิด</button>`;
+      else act+=`<span class="muted" style="align-self:center">รอผู้ตรวจ/ผู้บันทึกยืนยันปิด</span>`}
+    if(f.status==='Closed'&&S.canEdit)act+=`<button class="btn" data-act="reopenf" data-id="${esc(id)}">เปิดอีกครั้ง</button>`;
+  }
+  $('#modal').innerHTML=`<div class="mask"><div class="modal" role="dialog" aria-modal="true">
+   <div class="meta" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px"><span class="chip c-${f.type==='TPM'?'tpm':'sub'}">${TYPE_TXT[f.type]}${f.sub?' · '+esc(f.sub):''}</span>${f.sev?`<span class="chip c-${f.sev==='High'?'high':f.sev==='Medium'?'med':'low'}">ความรุนแรง${SEV[f.sev]||''}</span>`:''}${fstChip(f)}</div>
+   <h3>📍 ${esc(f.location)}</h3><div class="muted">${esc(areaName(f.areaId))}${f.walkId&&S.walks[f.walkId]?.planned===false?' · นอกแผน':''}</div>
+   <div class="steps ${f.type==='TPM'?'hidden':''}">${FLOW.map((s,i)=>`<span class="${i===si?'on':i<si?'past':''}">${i+1}. ${FST[s]}</span>`).join('')}</div>
+   <div class="photos">${(f.photos||[]).map(p=>`<div class="pinwrap"><img alt="" src="${esc(blobUrl(p.id))}">${p.pin?`<span class="pin" style="left:${p.pin.x*100}%;top:${p.pin.y*100}%"></span>`:''}</div>`).join('')}</div>
+   <dl class="kv">
+    <dt>รายละเอียด</dt><dd>${esc(f.detail)}</dd>
+    ${f.tagNo?`<dt>${f.type==='TPM'?'TPM Tag No.':'เลขอ้างอิง'}</dt><dd>${esc(f.tagNo)}</dd>`:''}
+    ${f.equip?`<dt>Equipment</dt><dd>${esc(f.equip)}</dd>`:''}
+    ${f.type==='TPM'?`${f.tpm?.funcLoc?`<dt>Functional loc.</dt><dd>${esc(f.tpm.funcLoc)}</dd>`:''}${f.tpm?.equipNo?`<dt>Equipment No.</dt><dd>${esc(f.tpm.equipNo)}</dd>`:''}`:`<dt>SAP Noti / WO</dt><dd>${esc(f.sapNo||'-')}</dd>`}
+    <dt>ผู้รับผิดชอบ</dt><dd>${[...asg.map(i=>esc(pname(i))),f.resp?esc(f.resp):''].filter(Boolean).join(' · ')||'-'}</dd>
+    <dt>กำหนดแก้ไข</dt><dd>${f.due?fmtD(f.due):'-'}${isOver(f)?' <span class="chip c-over">เกินกำหนด</span>':''}</dd>
+    ${f.closeNote?`<dt>การแก้ไข</dt><dd>${esc(f.closeNote)}</dd>`:''}
+   </dl>
+   ${f.closePhoto?`<label class="f">รูปหลังแก้ไข</label><div class="pinwrap"><img alt="" src="${esc(blobUrl(f.closePhoto))}"></div>`:''}
+   ${f.type==='TPM'?tpmPanel(f):(downloads?`<div class="toolbar"><button class="btn sm" data-act="tagreport" data-id="${esc(f._id)}">📄 รายงานข้อพบ (BEFORE / AFTER)</button></div>`:'')}
+   <div class="log">${(f.history?.length?f.history.map(x=>[x.at,x.code||pname(x.by),x.ev+(x.note?': '+x.note:'')]):log).map(([t,u,x])=>`<div>${fmtD(t)} · ${esc(u)} — ${esc(x)}</div>`).join('')}</div>
+   <div class="mfoot">
+    ${canMod&&(mine||S.canEdit)?`<button class="btn danger" data-act="delf" data-id="${esc(id)}">ลบ</button>`:''}
+    ${canMod&&f.status!=='Closed'?`<button class="btn" data-act="editf" data-id="${esc(id)}">แก้ไข</button>`:''}
+    ${act}
+    <button class="btn" data-act="closem">ปิด</button></div></div></div>`;
+  resolve([f.createdBy,f.closedBy,f.fixedBy,f.startedBy,f.rejectedBy,...asg]);
+}
+function noteBox({title,label,photo,ok,req=true}){return new Promise(res=>{const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal" style="max-width:560px"><h3>${esc(title)}</h3><label class="f">${esc(label)}${req?' *':''}</label><textarea class="in" data-nb="t"></textarea>
+   ${photo&&assets?`<label class="f">รูปหลังแก้ไข (ถ้ามี)</label><label class="btn">📷 แนบรูป<input type="file" accept="image/*" data-nb="p" hidden></label> <span class="muted" data-nb="n"></span>`:''}
+   <div class="mfoot"><button class="btn" data-nb="x">ยกเลิก</button><button class="btn ok" data-nb="ok">${esc(ok)}</button></div></div>`;
+  m.addEventListener('change',e=>{if(e.target.dataset.nb==='p')m.querySelector('[data-nb=n]').textContent=e.target.files[0]?.name||''});
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-nb]');if(!b)return;
+    if(b.dataset.nb==='x'){m.remove();res(null)}
+    if(b.dataset.nb==='ok'){const t=m.querySelector('[data-nb=t]').value.trim();if(req&&!t)return toast('กรุณากรอก'+label);
+      const file=m.querySelector('[data-nb=p]')?.files?.[0]||null;let ph=null;
+      if(file){b.disabled=true;b.innerHTML='<span class="spin"></span> อัปโหลดรูป';try{ph=(await tmo(assets.upload(await compress(file)),90000)).id}catch(err){b.disabled=false;b.textContent=ok;return toast('อัปโหลดรูปไม่สำเร็จ ลองใหม่เมื่อมีสัญญาณ',4000)}}
+      m.remove();res({note:t,photo:ph})}});
+  document.body.appendChild(m);m.querySelector('textarea').focus()})}
+const EVN={noti:'บันทึก Notification',wo:'บันทึก Work Order',repair:'บันทึกรายละเอียดการซ่อม',woclose:'PM ปิด Work Order',close:'ปิด Notification / ปิดข้อพบ'};
+function histNote(p){return p.rejectNote||p.closeNote||(p.tpm?.notiNo?'Noti '+p.tpm.notiNo:'')||(p.tpm?.woNo?'WO '+p.tpm.woNo+(p.tpm.woType?' ('+p.tpm.woType+')':''):'')||(p.tpm?.woClosedAt?'WO ปิด '+p.tpm.woClosedAt:'')||''}
+const hEntry=(ev,note)=>({at:new Date().toISOString(),code:S.op||null,by:S.me?.id||null,ev,note:note||''});
+async function setStatus(id,patch,msg,ev){const f0=S.findings.find(x=>x._id===id);patch.history=[...(f0?.history||[]),hEntry(ev||msg.replace(/แล้ว$/,''),histNote(patch))];addCodes(patch);await guard(()=>db.doc('findings/'+id).update({...patch,updatedAt:new Date().toISOString()}));toast(msg);setTimeout(()=>{if($('#modal').innerHTML)viewFinding(id)},350)}
+function confirmBox(msg,yes='ยืนยัน'){return new Promise(ok=>{const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal" style="max-width:440px"><p style="margin-top:0;font-size:17px">${esc(msg)}</p><div class="mfoot"><button class="btn" data-x="0">ยกเลิก</button><button class="btn pri" data-x="1">${esc(yes)}</button></div></div>`;
+  m.addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){m.remove();ok(b.dataset.x==='1')}});document.body.appendChild(m)})}
+
+/* ---------------- export ---------------- */
+const dtm=iso=>{if(!iso)return '';const d=new Date(iso.length===10?iso+'T00:00':iso);if(isNaN(d))return iso;const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}${iso.length===10?'':' '+p(d.getHours())+':'+p(d.getMinutes())}`};
+function inspLog(){const rows=[];
+  Object.entries(S.walks).forEach(([id,w])=>{const fs=S.findings.filter(f=>f.walkId===id);const daily=w.kind==='daily';
+    const ch=w.checks||{},items=daily?[]:ckItems(w.areaId),v=k=>items.filter(i=>ch[i.id]===k).length;
+    rows.push({'วันที่ตรวจ':w.date||'','การตรวจ':daily?'Daily':w.planned?'Monthly Walkdown':'นอกแผน','พื้นที่':daily?[...new Set(fs.map(f=>areaName(f.areaId)))].join(', '):areaName(w.areaId),
+      'รอบ':w.planned?`${MEN[(w.m||1)-1]} สัปดาห์ ${(w.weeks||[]).join(',')}`:'','วันนัด':S.sched[id]?.date||'','ผู้ตรวจ':daily?[...new Set(fs.map(f=>who(f.createdCode,f.createdBy)))].join(', '):[...(w.inspCodes||[]),...(w.inspectorIds||[]).map(pname)].filter((x,i,a)=>a.indexOf(x)===i).join(', '),
+      'ผู้ร่วมตรวจอื่น':w.others||'','สถานะ':daily?'-':w.status==='done'?'ตรวจแล้ว':'กำลังตรวจ','Checklist ปกติ':daily?'':v('ok'),'Checklist ไม่ปกติ':daily?'':v('ng'),'Checklist N/A':daily?'':v('na'),'Checklist ยังไม่ตรวจ':daily?'':items.length-v('ok')-v('ng')-v('na'),
+      'ข้อพบทั้งหมด':fs.length,'Sub-standard':fs.filter(f=>f.type==='SUB').length,'White Tag':fs.filter(f=>f.sub==='White Tag').length,'Red Tag':fs.filter(f=>f.sub==='Red Tag').length,'ปิดแล้ว':fs.filter(f=>f.status==='Closed').length,
+      'รูปการตรวจ':(w.photos||[]).length,'เริ่มตรวจ':dtm(w.createdAt),'ปิดการตรวจ':dtm(w.completedAt),'หมายเหตุ':w.note||''})});
+  return rows.sort((a,b)=>String(a['วันที่ตรวจ']).localeCompare(String(b['วันที่ตรวจ'])))}
+function actLog(){const L=[];const add=(at,by,typ,area,item,ev,note)=>{if(at)L.push({_t:at,'วันเวลา':dtm(at),'ผู้ดำเนินการ':by||'','การตรวจ':typ,'พื้นที่':area,'รายการ':item,'เหตุการณ์':ev,'รายละเอียด':note||''})};
+  Object.entries(S.walks).forEach(([id,w])=>{if(w.kind==='daily')return;const typ=w.planned?'Monthly Walkdown':'นอกแผน',ar=areaName(w.areaId);
+    add(w.createdAt,who(w.createdCode,w.createdBy),typ,ar,'การตรวจ','เริ่มตรวจ Walkdown',w.inspCodes?.length?'ผู้ตรวจ '+w.inspCodes.join(', '):'');
+    add(w.completedAt,w.completedCode||(w.completedBy?pname(w.completedBy):''),typ,ar,'การตรวจ','ปิดการตรวจ',`วันที่ตรวจ ${w.date||''}`);
+    (w.photos||[]).forEach(p=>add(p.at,p.by||'',typ,ar,'การตรวจ','เพิ่มรูปการตรวจ',''))});
+  Object.entries(S.sched).forEach(([id,sc])=>{if(sc.updatedAt)add(sc.updatedAt,who(sc.updatedCode,sc.updatedBy),'Monthly Walkdown',areaName(sc.areaId),'การตรวจ','นัดวันตรวจ',sc.date?`${sc.date}${(sc.inspCodes||[]).length?' · '+sc.inspCodes.join(', '):''}`:'ล้างวันนัด')});
+  S.findings.forEach(f=>{const typ=isDaily(f)?'Daily':'Monthly Walkdown',ar=areaName(f.areaId),item=`${f.sub||TYPE_TXT[f.type]}${f.tagNo?' '+f.tagNo:''} · ${f.location||''}`;
+    if(f.history?.length)f.history.forEach(h=>add(h.at,h.code||pname(h.by),typ,ar,item,h.ev,h.note));
+    else{const T=f.tpm||{};add(f.createdAt,who(f.createdCode,f.createdBy),typ,ar,item,'บันทึกข้อพบ',f.detail);add(f.startedAt,who(f.startedCode,f.startedBy),typ,ar,item,'เริ่มแก้ไข');
+      add(T.notiAt,who(T.notiCode,T.notiBy),typ,ar,item,'บันทึก Notification',T.notiNo);add(T.woAt,who(T.woCode,T.woBy),typ,ar,item,'บันทึก Work Order',T.woNo);
+      add(f.rejectedAt,who(f.rejectedCode,f.rejectedBy),typ,ar,item,'ตรวจไม่ผ่าน ส่งกลับแก้ไข',f.rejectNote);add(f.fixedAt,who(f.fixedCode,f.fixedBy),typ,ar,item,f.type==='TPM'?'บันทึกรายละเอียดการซ่อม':'แจ้งแก้ไขเสร็จ',f.closeNote);
+      add(T.woClosedAt,who(T.woClosedCode,T.woClosedBy),typ,ar,item,'PM ปิด Work Order','');add(f.closedAt,who(f.closedCode,f.closedBy),typ,ar,item,'ยืนยันปิดข้อพบ','')}});
+  return L.sort((a,b)=>String(a._t).localeCompare(String(b._t))).map(({_t,...r})=>r)}
+const dd=iso=>iso?dtm(iso).slice(0,10):'';
+const daysTo=(a,b)=>a&&b?Math.max(0,Math.round((new Date(b)-new Date(a))/864e5)):'';
+function baseLog(f,i,pre){return {'No.':`${pre}-${S.year}-${String(i+1).padStart(3,'0')}`,'วันที่พบ':dd(f.createdAt),'การตรวจ':isDaily(f)?'Daily':'Monthly Walkdown','พื้นที่':areaName(f.areaId),'จุดที่พบ':f.location||'','Equipment':f.equip||'','รายละเอียดที่พบ':f.detail||'','ความรุนแรง':SEV[f.sev]||f.sev||'','ผู้พบ / ผู้บันทึก':who(f.createdCode,f.createdBy)}}
+function tailLog(f){return {'ผู้รับผิดชอบ':[...(f.assigneeIds||[]).map(pname),f.resp].filter(Boolean).join(' · '),'กำหนดแก้ไข':f.due||'','สถานะ':FST[f.status]||f.status||'','เกินกำหนด':isOver(f)?'Y':'','วันที่แก้ไขเสร็จ':dd(f.fixedAt),'การแก้ไขที่ดำเนินการ':f.closeNote||'','ผู้แก้ไข':f.fixedAt?who(f.fixedCode,f.fixedBy):'','วันที่ปิด':dd(f.closedAt),'ผู้ยืนยันปิด':f.closedAt?who(f.closedCode,f.closedBy):'','จำนวนวันจนปิด':daysTo(f.createdAt,f.closedAt),'รูป Before':(f.photos||[]).length,'รูป After':f.closePhoto?1:0}}
+function subLog(){return S.findings.filter(f=>f.type==='SUB').sort((a,b)=>(a.createdAt||'').localeCompare(b.createdAt||'')).map((f,i)=>({...baseLog(f,i,'SUB'),'ชนิด':f.sub||'','เลขอ้างอิง / SAP':f.sapNo||f.tagNo||'',...tailLog(f)}))}
+function tagLog(){return S.findings.filter(f=>f.type==='TPM').sort((a,b)=>(a.createdAt||'').localeCompare(b.createdAt||'')).map((f,i)=>{const t=f.tpm||{};
+  return {...baseLog(f,i,'TAG'),'ชนิด Tag':f.sub||'','Tag No.':f.tagNo||'','Noti type':t.notiType||'','Notification No.':t.notiNo||'','Functional loc.':t.funcLoc||'','Equipment No.':t.equipNo||'','Planner group':t.planner||'','Main WorkCtr':t.workCtr||'','Priority':t.priority||'','Requester':t.requester||'','Approver':t.approver||'','แนบ IW22':t.attached?'Y':'','Supervisor approve':t.approved?'Y':'',
+    'WO No.':t.woNo||'','WO type':t.woType||'','WO ปิดเมื่อ':t.woClosedAt||'','Worker':(t.workers||'').split('\n').filter(Boolean).join(', '),'Duration (ชม.)':t.duration||'',...tailLog(f)}})}
+async function exportLog(){const sl=subLog(),tl=tagLog();
+  try{let data,fn=`Walkdown_Log_SubTag_LMPT2_${S.year}`;
+    if(window.XLSX){const wb=XLSX.utils.book_new();const mk=(rows,name,empty)=>{const ws=XLSX.utils.json_to_sheet(rows.length?rows:[{'No.':empty}]);ws['!cols']=Object.keys(rows[0]||{a:1}).map(k=>({wch:/รายละเอียด|การแก้ไข|จุดที่พบ/.test(k)?40:/พื้นที่|ผู้รับผิดชอบ|Worker/.test(k)?22:14}));XLSX.utils.book_append_sheet(wb,ws,name)};
+      mk(sl,'Sub-standard Log','ยังไม่มีรายการ');mk(tl,'TPM Tag Log','ยังไม่มีรายการ');
+      data=XLSX.write(wb,{type:'array',bookType:'xlsx'});fn+='.xlsx'}
+    else{const rows=[...sl,...tl];const h=[...new Set(rows.flatMap(r=>Object.keys(r)))];data='﻿'+[h.join(','),...rows.map(r=>h.map(k=>'"'+String(r[k]??'').replace(/"/g,'""')+'"').join(','))].join('\n');fn+='.csv'}
+    await downloads.save({filename:fn,data})}catch(e){if(e?.code!=='declined')toast('ดาวน์โหลดไม่สำเร็จ')}}
+async function exportX(){
+  const list=filtered();
+  const rows=list.map(f=>({'วันที่บันทึก':f.createdAt?.slice(0,10)||'','การตรวจ':isDaily(f)?'Daily':'Monthly Walkdown','พื้นที่':areaName(f.areaId),'รอบ':isDaily(f)?fDate(f):S.walks[f.walkId]?.planned===false?'นอกแผน':(f.m?MEN[f.m-1]:''),
+    'ประเภท':TYPE_TXT[f.type]||f.type,'ชนิด':f.sub||'','Tag No.':f.tagNo||'','จุดที่พบ':f.location||'','Equipment':f.equip||'','รายละเอียด':f.detail||'',
+    'ความรุนแรง':f.sev||'','ผู้รับผิดชอบ':(f.assigneeIds||[]).map(pname).join(', '),'หน่วยงาน':f.resp||'','SAP Noti/WO (Sub)':f.sapNo||'','Noti type':f.tpm?.notiType||'','Notification No.':f.tpm?.notiNo||'','Functional loc.':f.tpm?.funcLoc||'','Equipment No.':f.tpm?.equipNo||'','Planner group':f.tpm?.planner||'','Main WorkCtr':f.tpm?.workCtr||'','Priority':f.tpm?.priority||'','Requester':f.tpm?.requester||'','Approver':f.tpm?.approver||'','แนบ IW22':f.tpm?.attached?'Y':'','Supervisor approve':f.tpm?.approved?'Y':'','WO No.':f.tpm?.woNo||'','WO type':f.tpm?.woType||'','WO ปิดเมื่อ':f.tpm?.woClosedAt||'','Worker':(f.tpm?.workers||'').split('\n').filter(Boolean).join(', '),'Duration (ชม.)':f.tpm?.duration||'','กำหนดแก้ไข':f.due||'','เกินกำหนด':isOver(f)?'Y':'','สถานะ':FST[f.status]||f.status||'','แจ้งแก้เสร็จ':f.fixedAt?.slice(0,10)||'','วันที่ปิด':f.closedAt?.slice(0,10)||'','การแก้ไข':f.closeNote||'','ผู้บันทึก':who(f.createdCode,f.createdBy),'ผู้แจ้งแก้เสร็จ':f.fixedAt?who(f.fixedCode,f.fixedBy):'','ผู้ยืนยันปิด':f.closedAt?who(f.closedCode,f.closedBy):'','จำนวนรูป':(f.photos||[]).length}));
+  const rr=allRounds().map(r=>{const w=S.walks[r.id];return {'พื้นที่':r.area.name,'เดือน':MEN[r.m-1],'สัปดาห์':r.weeks.join(','),'สถานะ':ST_TXT[rStatus(r)],'วันที่ตรวจ':w?.date||'','ผู้ตรวจ':[...(w?.inspCodes||[]),...(w?.inspectorIds||[]).map(pname)].join(', '),'ผู้ร่วมตรวจอื่น':w?.others||'','ข้อพบ':S.findings.filter(f=>f.walkId===r.id).length}});
+  try{
+    let data,fn;
+    if(window.XLSX){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows.length?rows:[{'ข้อพบ':'ไม่มี'}]),'Findings');XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rr),'Walkdown plan');
+      const ckr=[];Object.entries(S.walks).forEach(([wid,w])=>ckItems(w.areaId).forEach(i=>ckr.push({'พื้นที่':areaName(w.areaId),'รอบ':w.planned?MEN[(w.m||1)-1]:'นอกแผน','วันที่ตรวจ':w.date||'','หัวข้อ':i.text,'ผล':({ok:'ปกติ',ng:'ไม่ปกติ',na:'N/A'})[(w.checks||{})[i.id]]||'ยังไม่ตรวจ'})));
+      if(ckr.length)XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(ckr),'Checklist');
+      const il=inspLog();if(il.length)XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(il),'Inspection Log');
+      const al=actLog();if(al.length)XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(al),'Activity Log');
+      data=XLSX.write(wb,{type:'array',bookType:'xlsx'});fn=`Walkdown_findings_${S.year}.xlsx`}
+    else{const h=Object.keys(rows[0]||{'ข้อพบ':''});data='﻿'+[h.join(','),...rows.map(r=>h.map(k=>'"'+String(r[k]).replace(/"/g,'""')+'"').join(','))].join('\n');fn=`Walkdown_findings_${S.year}.csv`}
+    await downloads.save({filename:fn,data});
+  }catch(e){if(e?.code!=='declined')toast('ดาวน์โหลดไม่สำเร็จ')}}
+
+/* ---------------- checklist ---------------- */
+const ckItems=aid=>S.checklists?.areas?.[aid]||[];
+function checklistPanel(w){const items=ckItems(S.sel.areaId);if(!w||(!items.length&&!S.canEdit))return '';
+  const ro=!S.canWrite||w.status==='done',ch=w.checks||{};const done=items.filter(i=>ch[i.id]).length,ng=items.filter(i=>ch[i.id]==='ng').length;
+  const fs=S.findings.filter(f=>f.walkId===S.sel.id),pend=S.outbox.filter(o=>o.walk?.id===S.sel.id||o.body?.walkId===S.sel.id);
+  let h=`<div class="panel" style="margin-top:12px"><div class="sec-h"><div><b style="font-size:17px">Checklist การตรวจ</b> <span class="muted">${done}/${items.length} ข้อ${ng?` · ไม่ปกติ ${ng}`:''}</span></div>
+   ${S.canEdit?`<button class="btn sm" data-act="editck">✎ แก้ไข Checklist</button>`:''}</div>
+   ${items.length?`<div class="prog"><i style="width:${items.length?done/items.length*100:0}%"></i></div>`:'<p class="muted">ยังไม่มี Checklist สำหรับพื้นที่นี้</p>'}`;
+  h+=items.map(i=>{const v=ch[i.id]||'';const nf=fs.filter(f=>f.checkId===i.id).length+pend.filter(o=>o.checkId===i.id).length;
+    return `<div class="ck"><div class="q">${esc(i.text)}${v==='ng'?(nf?`<small>บันทึกข้อพบแล้ว ${nf} รายการ</small>`:`<small>${ro?'ไม่ปกติ':'ยังไม่ได้บันทึกข้อพบ — แตะ ✗ อีกครั้งเพื่อบันทึก'}</small>`):''}</div>
+     <div class="ckb">${[['ok','✓ ปกติ'],['ng','✗ ไม่ปกติ'],['na','N/A']].map(([k,t])=>`<button class="${k} ${v===k?'on':''}" ${ro?'disabled':''} data-act="ck" data-id="${esc(i.id)}" data-v="${k}">${t}</button>`).join('')}</div></div>`}).join('');
+  return h+'</div>'}
+function editChecklist(){const aid=S.sel.areaId;const items=ckItems(aid);
+  const m=document.createElement('div');m.className='mask';m.style.zIndex=70;
+  m.innerHTML=`<div class="modal"><h3>แก้ไข Checklist — ${esc(areaName(aid))}</h3><p class="muted">1 บรรทัด = 1 ข้อ · ใช้กับการตรวจพื้นที่นี้ทุกครั้ง</p>
+   <textarea class="in" style="min-height:300px" data-ck="t">${esc(items.map(i=>i.text).join('\n'))}</textarea>
+   <div class="mfoot"><button class="btn" data-ck="x">ยกเลิก</button><button class="btn pri" data-ck="ok">บันทึก Checklist</button></div></div>`;
+  m.addEventListener('click',async e=>{const b=e.target.closest('[data-ck]');if(!b||b.dataset.ck==='t')return;if(b.dataset.ck==='x')return m.remove();
+    const lines=m.querySelector('textarea').value.split('\n').map(x=>x.trim()).filter(Boolean);
+    const next=lines.map(t=>items.find(i=>i.text===t)||{id:'c'+Math.random().toString(36).slice(2,9),text:t});
+    const doc=structuredClone(S.checklists||{areas:{}});doc.areas=doc.areas||{};doc.areas[aid]=next;
+    b.disabled=true;try{await guard(()=>db.doc('config/checklists').set(doc));m.remove();toast('บันทึก Checklist แล้ว')}catch(err){b.disabled=false}});
+  document.body.appendChild(m)}
+
+/* ---------------- events ---------------- */
+document.addEventListener('click',async e=>{
+  const pw=e.target.closest('#fPhotos .pinwrap');
+  if(pw&&F){const img=pw.querySelector('img'),r=img.getBoundingClientRect();const x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+    if(x>=0&&x<=1&&y>=0&&y<=1){F.photos[+pw.dataset.pi].pin={x:+x.toFixed(4),y:+y.toFixed(4)};drawPhotos()}return}
+  const rpp=e.target.closest('[data-rpp]');if(rpp&&RP){const id=rpp.dataset.rpp,i=RP.sel.indexOf(id);if(i>=0)RP.sel.splice(i,1);else{if(RP.sel.length>=6)return toast('เลือกได้สูงสุด 6 รูป');RP.sel.push(id)}RP.text=$('[data-rpt]').value;drawReport();return}
+  const dl=e.target.closest('[data-rpdl]');if(dl&&RP){RP.text=$('[data-rpt]').value;buildPptx(dl);return}
+  const rm=e.target.closest('[data-rmp]');if(rm&&F){F.photos.splice(+rm.dataset.rmp,1);drawPhotos();return}
+  const fk=e.target.closest('[data-fk]');if(fk&&F){readSap();const [t,sb]=fk.dataset.fk.split('|');F.type=t;F.sub=sb;document.querySelectorAll('[data-fk]').forEach(b=>b.classList.toggle('on',b===fk));drawSub();setTimeout(()=>wzGo(2),180);return}
+  const fa=e.target.closest('[data-fa]');if(fa&&F){F.areaId=fa.dataset.fa;document.querySelectorAll('[data-fa]').forEach(b=>b.classList.toggle('on',b===fa));return}
+  const wz=e.target.closest('[data-wz]');if(wz&&F){const n=+wz.dataset.wz;if(n>1&&!F.type)return toast('เลือกประเภทที่พบก่อน');wzGo(n);return}
+  if(e.target.closest('#wzBack')&&F){F.step>1?wzGo(F.step-1):closeModal();return}
+  const tb=e.target.closest('#fType button');if(tb&&F){readSap();F.type=tb.dataset.v;F.sub=SUBT[F.type][0];$('#fType').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===tb));drawSub();return}
+  const sb=e.target.closest('#fSub button');if(sb&&F){if($('#fTag'))F.tagNo=$('#fTag').value;readSap();F.sub=sb.dataset.v;drawSub();return}
+  const vb=e.target.closest('#fSev button');if(vb&&F){F.sev=vb.dataset.v;$('#fSev').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===vb));return}
+  if(e.target.closest('#fSave')&&F){F.step<3?wzNext():saveForm();return}
+  if(!e.target.closest('.dd'))document.querySelectorAll('[data-pickl]').forEach(l=>l.classList.add('hidden'));
+  if(e.target.classList.contains('mask')&&e.target.parentElement?.id==='modal'&&!F){closeModal();return}
+  const a=e.target.closest('[data-act]');if(!a)return;const act=a.dataset.act,id=a.dataset.id;
+  if(act==='closem'){closeModal()}
+  else if(act==='openround'){const r=allRounds().find(x=>x.id===id);if(!r)return;S.sel={id:r.id,areaId:r.area.id,m:r.m,weeks:r.weeks,planned:true};remember();if(view()!=='walk')location.hash='walk';else renderAll()}
+  else if(act==='openadhoc'){const w=S.walks[id];S.sel={id,areaId:w.areaId,planned:false};remember();if(view()!=='walk')location.hash='walk';else renderAll()}
+  else if(act==='clearsel'){e.preventDefault();S.sel=null;remember();renderAll()}
+  else if(act==='cell'){const ar=areaById(a.dataset.a),k=a.dataset.k;
+    if(S.editPlan){const p=structuredClone(S.plan);const t=p.areas.find(x=>x.id===ar.id);t.plan=t.plan||[];const i=t.plan.indexOf(k);if(i>=0)t.plan.splice(i,1);else t.plan.push(k);
+      t.plan.sort((x,y)=>{const[a1,b1]=x.split('-').map(Number),[a2,b2]=y.split('-').map(Number);return idx(a1,b1)-idx(a2,b2)});await savePlan(p)}
+    else{const m=+k.split('-')[0];const r=rounds(ar).find(x=>x.m===m);if(r){S.sel={id:r.id,areaId:ar.id,m:r.m,weeks:r.weeks,planned:true};remember();location.hash='walk'}}}
+  else if(act==='editplan'){S.editPlan=!S.editPlan;renderAll()}
+  else if(act==='addarea'){const n=$('#newArea').value.trim();if(!n)return;const p=structuredClone(S.plan);let aid=n.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'area';
+    while(p.areas.some(x=>x.id===aid))aid+='-2';p.areas.push({id:aid,name:n,plan:[],done:[]});await savePlan(p);toast('เพิ่มพื้นที่แล้ว')}
+  else if(act==='newplan'){let src=null;try{const s=await db.doc('config/plan-'+(S.year-1)).get();src=s.exists?s.data():null}catch(e){}
+    const p={year:S.year,title:`TPM & Manager Safety walkdown calendar ${S.year}`,areas:(src?.areas||[]).map(x=>({id:x.id,name:x.name,plan:[],done:[]}))};
+    await savePlan(p);S.editPlan=true;toast('สร้างแผนแล้ว — แตะช่องสัปดาห์เพื่อกำหนดแผน')}
+  else if(act==='startwalk'){await ensureWalk();renderWalk(true)}
+  else if(act==='adhoc'){const aid=$('#adArea').value;S.sel={id:`${aid}_${S.year}_x${Date.now().toString(36)}`,areaId:aid,planned:false};remember();await ensureWalk();renderWalk(true)}
+  else if(act==='newf'){openForm(null)}
+  else if(act==='viewf'){viewFinding(id)}
+  else if(act==='editf'){const f=S.findings.find(x=>x._id===id);const w=S.walks[f.walkId];if(!isDaily(f)&&(!S.sel||S.sel.id!==f.walkId))S.sel={id:f.walkId,areaId:f.areaId,planned:w?.planned!==false,m:w?.m,weeks:w?.weeks};openForm(f)}
+  else if(act==='startfix'){await setStatus(id,{status:'InProgress',startedAt:new Date().toISOString(),startedBy:S.me?.id||null},'เปลี่ยนสถานะเป็น กำลังแก้ไข','เริ่มแก้ไข')}
+  else if(act==='fixf'){const r=await noteBox({title:'แจ้งแก้ไขเสร็จ',label:'การแก้ไขที่ดำเนินการ',photo:true,ok:'ส่งให้ผู้ตรวจยืนยัน'});if(!r)return;
+    const f=S.findings.find(x=>x._id===id);
+    await setStatus(id,{status:'Verify',closeNote:r.note,closePhoto:r.photo||f?.closePhoto||null,fixedAt:new Date().toISOString(),fixedBy:S.me?.id||null},'ส่งให้ผู้ตรวจยืนยันปิดแล้ว','แจ้งแก้ไขเสร็จ')}
+  else if(act==='verifyf'){if(!await confirmBox('ยืนยันว่าตรวจสอบหน้างานแล้ว และปิดข้อพบนี้?','ยืนยันปิด'))return;
+    await setStatus(id,{status:'Closed',closedAt:new Date().toISOString(),closedBy:S.me?.id||null},'ปิดข้อพบแล้ว','ยืนยันปิดข้อพบ')}
+  else if(act==='rejectf'){const r=await noteBox({title:'ตรวจไม่ผ่าน · ส่งกลับแก้ไข',label:'เหตุผล / สิ่งที่ต้องแก้เพิ่ม',ok:'ส่งกลับ'});if(!r)return;
+    await setStatus(id,{status:'InProgress',rejectNote:r.note,rejectedAt:new Date().toISOString(),rejectedBy:S.me?.id||null},'ส่งกลับให้แก้ไขแล้ว','ตรวจไม่ผ่าน ส่งกลับแก้ไข')}
+  else if(act==='reopenf'){await setStatus(id,{status:'InProgress',closedAt:null,closedBy:null},'เปิดข้อพบอีกครั้งแล้ว','เปิดข้อพบอีกครั้ง')}
+  else if(act==='delf'){if(!await confirmBox('ลบข้อพบนี้? (ลบแล้วกู้คืนไม่ได้)','ลบ'))return;const f=S.findings.find(x=>x._id===id);
+    await guard(()=>db.doc('findings/'+id).delete());closeModal();toast('ลบแล้ว');
+    for(const p of [...(f?.photos||[]).map(p=>p.id),f?.closePhoto].filter(Boolean)){try{await assets.delete(p)}catch(e){}}}
+  else if(act==='donewalk'){const n=S.findings.filter(f=>f.walkId===S.sel.id).length,w=selWalkDoc();
+    const items=ckItems(S.sel.areaId),left=items.filter(i=>!(w.checks||{})[i.id]).length,pend=S.outbox.filter(o=>(o.walk?.id||o.body?.walkId)===S.sel.id).length;
+    let msg=n?`ปิดการตรวจครั้งนี้ (ข้อพบ ${n} รายการ)?`:'ไม่มีข้อพบ — ยืนยันว่าตรวจแล้วไม่พบข้อบกพร่อง?';
+    if(left)msg=`ยังไม่ได้ตรวจ Checklist ${left} ข้อ — `+msg;if(pend)msg+=` (มี ${pend} รายการรอส่ง จะส่งเองเมื่อมีสัญญาณ)`;
+    if(!await confirmBox(msg,'ปิดการตรวจ'))return;
+    const s=slotOf(w.date||new Date());
+    await updWalk({status:'done',completedAt:new Date().toISOString(),completedCode:S.op||null,completedBy:S.me?.id||null,doneSlot:s.y===S.year?`${s.m}-${s.w}`:null});toast('บันทึกผลการตรวจแล้ว');renderWalk(true)}
+  else if(act==='reopenwalk'){await updWalk({status:'progress'});renderWalk(true)}
+  else if(act==='rminsp'){const w=selWalkDoc();await updWalk({inspectorIds:(w.inspectorIds||[]).filter(x=>x!==id)})}
+  else if(act==='rmasg'&&F){F.asg=F.asg.filter(x=>x!==id);$('#fAsgC').innerHTML=asgChips()}
+  else if(act==='ck'){const w=selWalkDoc();if(!w)return;const v=a.dataset.v,cur=(w.checks||{})[id];
+    if(v==='ng'){if(cur!=='ng')updWalk({checks:{[id]:'ng'}}).catch(()=>{});const it=ckItems(S.sel.areaId).find(i=>i.id===id);openForm(null,{location:it?.text||'',checkId:id});return}
+    updWalk({checks:{[id]:cur===v?null:v}}).catch(()=>{})}
+  else if(act==='editck'){editChecklist()}
+  else if(act==='editins'){editInspectors()}
+  else if(act==='pickop'){pickOp()}
+  else if(act==='mon'){S.month=+id;renderMonth()}
+  else if(act==='go'){location.hash=id}
+  else if(act==='mreport'){openReport(+id)}
+  else if(act==='rmact'){if(!await confirmBox('ลบรูปการตรวจนี้?','ลบ'))return;const w=selWalkDoc();await updWalk({photos:(w.photos||[]).filter(p=>p.id!==id)});renderWalk(true);try{await assets.delete(id)}catch(e){}}
+  else if(act==='dailyday'){S.flt={...S.flt,status:'',src:'daily',area:'',type:'',q:id,mine:false};location.hash='findings';renderAll()}
+  else if(act==='daily'){if(!S.canWrite)return toast('คุณมีสิทธิ์ดูอย่างเดียว');if(!S.op&&insCodes().length)return pickOp(()=>openForm(null,{daily:true}));openForm(null,{daily:true})}
+  else if(act==='goflt'){S.flt=id==='daily'?{...S.flt,status:'',src:'daily',area:'',type:'',q:'',mine:false}:{...S.flt,status:id,src:'',area:'',type:'',q:'',mine:false};location.hash='findings';renderAll()}
+  else if(act==='setdate'){setDate(id)}
+  else if(act==='tcode'){const w=selWalkDoc();if(!w)return;const cur=new Set(w.inspCodes||[]);cur.has(id)?cur.delete(id):cur.add(id);
+    const order=insCodes().map(c=>c.code);const next=[...cur].sort((x,y)=>order.indexOf(x)-order.indexOf(y));a.classList.toggle('on',cur.has(id));updWalk({inspCodes:next}).catch(()=>{})}
+  else if(act==='mine'){S.flt.mine=!S.flt.mine;renderFindings()}
+  else if(act==='syncnow'){flush()}
+  else if(act==='dropob'){if(!await confirmBox('ทิ้งรายการที่ยังไม่ได้ส่งนี้? ข้อมูลและรูปในเครื่องจะหายไป','ทิ้ง'))return;try{await OB.del(id)}catch(e){}await refreshOutbox();renderAll()}
+  else if(act==='export'){exportX()}
+  else if(act==='exportlog'){exportLog()}
+  else if(act==='tstep'){tagStep(id,a.dataset.k)}
+  else if(act==='saptext'){sapTextBox(id)}
+  else if(act==='tagreport'){tagReport(id)}
+});
+document.addEventListener('pointerdown',async e=>{const ib=e.target.closest('[data-pick]');if(!ib)return;e.preventDefault();
+  const key=ib.dataset.pick,id=ib.dataset.id;const l=document.querySelector(`[data-pickl="${key}"]`),q=document.querySelector(`[data-pickq="${key}"]`);
+  l.classList.add('hidden');q.value='';
+  if(key==='walk'){const w=selWalkDoc();const ids=[...new Set([...(w?.inspectorIds||[]),id])];$('#inspChips').innerHTML=inspChips({...w,inspectorIds:ids});await updWalk({inspectorIds:ids})}
+  else if(F){F.asg=[...new Set([...F.asg,id])];$('#fAsgC').innerHTML=asgChips()}});
+document.addEventListener('change',async e=>{
+  const t=e.target;
+  if(t.dataset.rpm!==undefined&&RP){openReport(+t.value);return}
+  if(t.dataset.actph!==undefined){const f=t.files[0];t.value='';if(f)addActPhoto(f);return}
+  if(t.id==='fCam'||t.id==='fGal'){await addFiles([...t.files]);t.value='';return}
+  if(t.id==='year'){S.year=+t.value;S.sel=null;S.editPlan=false;subscribe();return}
+  if(t.dataset.wf){const k=t.dataset.wf,w=selWalkDoc();if(w&&w[k]!==t.value){const p={[k]:t.value};if(k==='date'&&w.status==='done'){const s=slotOf(t.value);p.doneSlot=s.y===S.year?`${s.m}-${s.w}`:null}await updWalk(p)}return}
+  if(t.dataset.flt&&t.dataset.flt!=='q'){S.flt[t.dataset.flt]=t.value;renderFindings()}
+});
+document.addEventListener('input',e=>{const t=e.target;
+  if(t.id==='fq'){S.flt.q=t.value;renderFindings();return}
+  if(t.dataset.pickq)showHits(t.dataset.pickq,t.value)});
+document.addEventListener('focusin',e=>{if(e.target.dataset?.pickq)showHits(e.target.dataset.pickq,e.target.value||'')});
+document.addEventListener('focusout',e=>{if(e.target.closest&&e.target.closest('#walk-head'))setTimeout(()=>{if(!$('#walk-head').contains(document.activeElement)&&view()==='walk')renderWalk()},50)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').innerHTML)closeModal()});
+window.addEventListener('hashchange',()=>renderAll());
+window.addEventListener('online',()=>{if(S.outbox.length)flush()});
+setInterval(()=>{if(S.outbox.length&&!S.syncing&&navigator.onLine!==false)flush()},30000);
+function remember(){try{sessionStorage.setItem('wd.sel',JSON.stringify(S.sel))}catch(e){}}
+try{const s=JSON.parse(sessionStorage.getItem('wd.sel')||'null');if(s&&String(s.id).includes('_'+S.year+'_'))S.sel=s}catch(e){}
+
+/* ---------------- boot ---------------- */
+fillYears();renderAll();
+(async()=>{
+  const c=window.claude;
+  if(!c||!c.use){S.planState='none';renderAll();return}
+  [db,user,assets,downloads]=await Promise.all(['db','user','assets','downloads'].map(n=>c.use(n).catch(()=>null)));
+  if(user){S.me=await user.me();S.canEdit=!!S.me.canEdit;const cw=await user.can('data.write');S.canWrite=cw!==false;S.writeChecked=cw!==null;if(S.me.id)S.prof[S.me.id]=S.me}
+  subscribe();await refreshOutbox();renderAll();if(S.outbox.length)flush();
+})();
+})();
+</script>
+</body>
+</html>
